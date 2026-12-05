@@ -423,4 +423,6 @@ pub struct IrLog {
     pub block_sid: BlockId,
     pub port: u32,
     pub signal: Option<SignalId>,
+    /// 1-based element of a vector signal, `None` for a scalar (#164).
+    pub element: Option<u32>,
 }

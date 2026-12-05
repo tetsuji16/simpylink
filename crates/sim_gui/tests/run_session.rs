@@ -68,6 +68,7 @@ fn dummy_results() -> SimResults {
             name: "Scope/1".into(),
             block_sid: 3,
             port: 1,
+            element: None,
             values: vec![0.0, 6.0],
         }],
     }

@@ -11,6 +11,7 @@ fn results(time: Vec<f64>, name: &str, sid: u32, port: u32, values: Vec<f64>) ->
             name: name.into(),
             block_sid: sid,
             port,
+            element: None,
             values,
         }],
     }
@@ -42,6 +43,7 @@ fn scope_series_sorts_multiple_ports() {
         name: "Scope/1".into(),
         block_sid: 3,
         port: 1,
+        element: None,
         values: vec![0.0, 1.0],
     });
     let series = scope_series(&r, BlockId(3));
@@ -188,4 +190,22 @@ fn app_state_scope_cache_is_cleared_with_new_results() {
     assert!(st.results_generation > g0);
     st.set_results(None);
     assert!(st.scope_series_cached(BlockId(3)).is_empty());
+}
+
+#[test]
+fn vector_port_elements_share_the_axis_in_element_order() {
+    let mut r = results(vec![0.0, 1.0], "Scope/1(2)", 3, 1, vec![2.0, 4.0]);
+    r.channels[0].element = Some(2);
+    r.channels.push(Channel {
+        name: "Scope/1(1)".into(),
+        block_sid: 3,
+        port: 1,
+        element: Some(1),
+        values: vec![1.0, 2.0],
+    });
+    let series = scope_series(&r, BlockId(3));
+    assert_eq!(
+        series.iter().map(|s| s.label.as_str()).collect::<Vec<_>>(),
+        vec!["Scope/1(1)", "Scope/1(2)"]
+    );
 }

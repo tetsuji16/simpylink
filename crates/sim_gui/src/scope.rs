@@ -25,7 +25,8 @@ pub fn scope_series(results: &SimResults, sid: BlockId) -> Vec<ScopeSeries> {
         .iter()
         .filter(|c| c.block_sid == sid.0)
         .collect();
-    chs.sort_by_key(|c| c.port);
+    // Elements of a vector port stay together, in element order (#164).
+    chs.sort_by_key(|c| (c.port, c.element));
     chs.iter()
         .map(|c| ScopeSeries {
             label: c.name.clone(),

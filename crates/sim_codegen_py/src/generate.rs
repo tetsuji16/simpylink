@@ -632,8 +632,13 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     } else {
         w.line("LOG_CHANNELS = [");
         for l in &ir.logs {
+            // Scalar channels keep the format without an element key (#164).
+            let element = l
+                .element
+                .map(|k| format!(", \"element\": {k}"))
+                .unwrap_or_default();
             w.line(&format!(
-                "    {{\"name\": {}, \"block_sid\": {}, \"port\": {}}},",
+                "    {{\"name\": {}, \"block_sid\": {}, \"port\": {}{element}}},",
                 py_str(&l.name),
                 l.block_sid.0,
                 l.port
@@ -800,11 +805,11 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
                     let n = c.names.get(&s).ok_or_else(|| {
                         CodegenError::Internal(format!("signal {s:?} is not declared"))
                     })?;
-                    if c.widths.get(&s).copied().unwrap_or(1) > 1 {
-                        // Only the first element until #164 logs every element.
-                        w.line(&format!("    float(np.atleast_1d(y[\"{n}\"])[0]),"));
-                    } else {
-                        w.line(&format!("    y[\"{n}\"],"));
+                    match l.element {
+                        Some(k) => {
+                            w.line(&format!("    float(y[\"{n}\"][{}]),", k.saturating_sub(1)))
+                        }
+                        None => w.line(&format!("    y[\"{n}\"],")),
                     }
                 }
                 None => w.line("    0.0,"),

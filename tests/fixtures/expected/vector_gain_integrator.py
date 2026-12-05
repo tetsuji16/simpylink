@@ -52,7 +52,9 @@ D0 = []
 DISCRETE_RATES = []
 BREAKPOINTS = []
 LOG_CHANNELS = [
-    {"name": "Scope/1", "block_sid": 4, "port": 1},
+    {"name": "Scope/1(1)", "block_sid": 4, "port": 1, "element": 1},
+    {"name": "Scope/1(2)", "block_sid": 4, "port": 1, "element": 2},
+    {"name": "Scope/1(3)", "block_sid": 4, "port": 1, "element": 3},
 ]
 
 
@@ -89,7 +91,9 @@ def update_discrete_states(t, x, d, y, hits):
 def log_values(y):
     """Return the logged values in LOG_CHANNELS order."""
     return [
-        float(np.atleast_1d(y["integrator_3"])[0]),
+        float(y["integrator_3"][0]),
+        float(y["integrator_3"][1]),
+        float(y["integrator_3"][2]),
     ]
 
 

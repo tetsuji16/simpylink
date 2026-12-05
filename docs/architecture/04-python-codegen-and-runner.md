@@ -300,6 +300,8 @@ time,Scope/1
   ]
 }
 ```
+幅 n > 1 のベクトル信号（#164）は n 個のチャネルに展開する。名前は `"{既存名}({k})"`（k = 1..n、MATLAB と同じ 1 始まり）で、`"element": k` を持つ。例：`{"name": "Scope/1(2)", "block_sid": 3, "port": 1, "element": 2}`。幅 1 のチャネルは `element` キーを出さない（古い meta は `element` なしとして読む）。
+
 失敗時：`"status": "error"`、`"error": "SimulationError: solver failed ..."`、`num_samples: 0`、CSV はヘッダ行のみ。
 
 ## 6. Runner プロトコル（Rust → Python 子プロセス）
@@ -334,7 +336,7 @@ pub enum RunStatus { Succeeded, Failed { exit_code: Option<i32>, message: String
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunOutcome { pub status: RunStatus, pub stdout: Vec<String>, pub stderr: Vec<String>, pub elapsed: std::time::Duration }
 #[derive(Debug, Clone, PartialEq)]
-pub struct Channel { pub name: String, pub block_sid: u32, pub port: u32, pub values: Vec<f64> }
+pub struct Channel { pub name: String, pub block_sid: u32, pub port: u32, pub element: Option<u32>, pub values: Vec<f64> }
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimResults { pub model: String, pub time: Vec<f64>, pub channels: Vec<Channel> }
 #[derive(Debug, thiserror::Error)]

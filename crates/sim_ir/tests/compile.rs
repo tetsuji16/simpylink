@@ -48,7 +48,8 @@ fn step_gain_scope_ir() {
             name: "Scope/1".into(),
             block_sid: BlockId(3),
             port: 1,
-            signal: Some(SignalId(1))
+            signal: Some(SignalId(1)),
+            element: None,
         }]
     );
     assert_eq!(ir.config.solver_method, "RK45");
@@ -150,6 +151,7 @@ fn step_gain_scope_ir_exact() {
                 block_sid: BlockId(3),
                 port: 1,
                 signal: Some(SignalId(1)),
+                element: None,
             }],
             variables: vec![],
         }

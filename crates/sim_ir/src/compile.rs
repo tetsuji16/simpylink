@@ -479,12 +479,17 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         };
         if b.kind == IrBlockKind::Scope {
             for (i, s) in b.inputs.iter().enumerate() {
-                logs.push(IrLog {
-                    name: log_name_at(parent_names(sid), &b.name, Some(i as u32 + 1)),
-                    block_sid: *sid,
-                    port: i as u32 + 1,
-                    signal: *s,
-                });
+                push_logs(
+                    &mut logs,
+                    IrLog {
+                        name: log_name_at(parent_names(sid), &b.name, Some(i as u32 + 1)),
+                        block_sid: *sid,
+                        port: i as u32 + 1,
+                        signal: *s,
+                        element: None,
+                    },
+                    &signals,
+                );
             }
         }
     }
@@ -504,12 +509,17 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             diags.push(internal(format!("outport {sid:?} has no IR block")));
             return fail(diags);
         };
-        logs.push(IrLog {
-            name: log_name_at(parent_names(&sid), &b.name, None),
-            block_sid: sid,
-            port: 1,
-            signal: b.inputs.first().copied().flatten(),
-        });
+        push_logs(
+            &mut logs,
+            IrLog {
+                name: log_name_at(parent_names(&sid), &b.name, None),
+                block_sid: sid,
+                port: 1,
+                signal: b.inputs.first().copied().flatten(),
+                element: None,
+            },
+            &signals,
+        );
     }
     make_channel_names_unique(&mut logs, &mut diags);
     let ir = SimIr {
@@ -626,4 +636,23 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::Outport { .. }
             | IrBlockKind::Terminator
     )
+}
+
+/// Pushes `log`, or one log per element `name(k)` when its signal is a vector (#164).
+fn push_logs(logs: &mut Vec<IrLog>, log: IrLog, signals: &[IrSignal]) {
+    let width = log
+        .signal
+        .and_then(|id| signals.iter().find(|s| s.id == id))
+        .map_or(1, |s| s.width);
+    if width <= 1 {
+        logs.push(log);
+        return;
+    }
+    for k in 1..=width as u32 {
+        logs.push(IrLog {
+            name: format!("{}({k})", log.name),
+            element: Some(k),
+            ..log.clone()
+        });
+    }
 }

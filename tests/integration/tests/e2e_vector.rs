@@ -37,9 +37,23 @@ fn run_python(model: &Model, check: &str) -> String {
 }
 
 #[test]
-fn vector_gain_integrator_logs_the_first_element() {
+fn vector_gain_integrator_logs_every_element() {
     let r = simulate_model(&load_fixture("vector_gain_integrator")).unwrap();
+    // One channel per element, named "(k)" from 1 (#164).
+    let names: Vec<_> = r.channels.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, vec!["Scope/1(1)", "Scope/1(2)", "Scope/1(3)"]);
+    let elements: Vec<_> = r.channels.iter().map(|c| c.element).collect();
+    assert_eq!(elements, vec![Some(1), Some(2), Some(3)]);
     assert_close(&r.channels[0].values, &[0.0, 1.0, 2.0], 1e-6);
+    assert_close(&r.channels[1].values, &[0.0, 2.0, 4.0], 1e-6);
+    assert_close(&r.channels[2].values, &[0.0, 3.0, 6.0], 1e-6);
+}
+
+#[test]
+fn scalar_results_keep_their_format() {
+    let r = simulate_model(&load_fixture("const_integrator")).unwrap();
+    assert_eq!(r.channels[0].name, "Scope/1");
+    assert_eq!(r.channels[0].element, None);
 }
 
 #[test]
@@ -98,6 +112,7 @@ fn vector_abs_saturate_runs_element_wise() {
     let m = abs_saturate();
     let r = simulate_model(&m).unwrap();
     assert_close(&r.channels[0].values, &[1.0, 1.0, 1.0], 1e-12);
+    assert_close(&r.channels[1].values, &[1.5, 1.5, 1.5], 1e-12);
     let ir = sim_ir::compile(&m).unwrap().ir;
     let sat = ir
         .signals
