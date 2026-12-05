@@ -10,22 +10,39 @@ pub struct SignalId(pub u32);
 /// Resolved sample time.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SampleTime {
+    /// Computed once; never changes during the run.
     Constant,
+    /// Updated by the ODE solver at every step.
     Continuous,
-    Discrete { period: f64, offset: f64 },
+    /// Updated every `period` seconds, starting at `offset`.
+    Discrete {
+        /// Sample period in seconds, greater than 0.
+        period: f64,
+        /// Offset in seconds, in `[0, period)`.
+        offset: f64,
+    },
 }
 
 /// The compiled model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimIr {
+    /// Model name, used for the generated file and results.
     pub model_name: String,
+    /// Solver settings.
     pub config: IrConfig,
+    /// Non-virtual blocks in execution order.
     pub blocks: Vec<IrBlock>,
+    /// All signals, indexed by `SignalId`.
     pub signals: Vec<IrSignal>,
+    /// Total number of continuous states.
     pub num_cont_states: usize,
+    /// Total number of discrete states.
     pub num_disc_states: usize,
+    /// Distinct discrete rates as (period, offset) in seconds.
     pub discrete_rates: Vec<(f64, f64)>,
+    /// Times in seconds where the solver must stop and restart (e.g. Step edges), sorted.
     pub breakpoints: Vec<f64>,
+    /// Logged channels in output column order.
     pub logs: Vec<IrLog>,
     /// Zero crossings located by the variable-step solver, in execution order (#165).
     pub zero_crossings: Vec<IrZeroCrossing>,
@@ -47,12 +64,19 @@ pub struct IrVariable {
 /// Solver configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrConfig {
+    /// Start time in seconds.
     pub start_time: f64,
+    /// Stop time in seconds.
     pub stop_time: f64,
+    /// Interval between logged samples in seconds.
     pub output_step: f64,
+    /// SciPy solver name (e.g. `RK45`) or a fixed-step method name.
     pub solver_method: String,
+    /// Relative tolerance of variable-step solvers.
     pub rel_tol: f64,
+    /// Absolute tolerance of variable-step solvers.
     pub abs_tol: f64,
+    /// Largest solver step in seconds; `None` lets the solver choose.
     pub max_step: Option<f64>,
     /// Fixed step size (fixed-step solvers only, #99). `None` = auto or variable-step.
     pub fixed_step: Option<f64>,
@@ -63,6 +87,7 @@ pub struct IrConfig {
 /// One zero-crossing quantity of a block (#165).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IrZeroCrossing {
+    /// SID of the block that owns the quantity.
     pub block_sid: BlockId,
     /// Number of the quantity within the block, from 0.
     pub index: u32,
@@ -71,8 +96,11 @@ pub struct IrZeroCrossing {
 /// One signal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrSignal {
+    /// Identifier, equal to the index in `SimIr::signals`.
     pub id: SignalId,
+    /// Output port that drives the signal.
     pub source: PortRef,
+    /// Python variable name in the generated code.
     pub var_name: String,
     /// Number of elements (1 = scalar). Always 1 until vector signals land (#92).
     pub width: usize,
@@ -81,16 +109,27 @@ pub struct IrSignal {
 /// One non-virtual block in execution order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrBlock {
+    /// Block SID in the model.
     pub sid: BlockId,
+    /// Block name in the model.
     pub name: String,
+    /// Simulink block type, e.g. `Gain`.
     pub block_type: String,
+    /// Prefix for this block's Python names.
     pub var_base: String,
+    /// What the block computes.
     pub kind: IrBlockKind,
+    /// Input signals by port; `None` for an unconnected input (reads 0).
     pub inputs: Vec<Option<SignalId>>,
+    /// Output signals by port.
     pub outputs: Vec<SignalId>,
+    /// Resolved sample time.
     pub sample_time: SampleTime,
+    /// Indices of this block's continuous states; `None` if it has none.
     pub cont_state: Option<std::ops::Range<usize>>,
+    /// Indices of this block's discrete states; `None` if it has none.
     pub disc_state: Option<std::ops::Range<usize>>,
+    /// Index into `SimIr::discrete_rates` for discrete blocks; `None` otherwise.
     pub rate_index: Option<usize>,
     /// Width of the output signal (of input 1 for blocks without outputs), #162.
     pub width: usize,
@@ -99,176 +138,262 @@ pub struct IrBlock {
 /// Block semantics.
 #[derive(Debug, Clone, PartialEq)]
 pub enum IrBlockKind {
+    /// Constant output.
     Constant {
+        /// Output value.
         value: f64,
     },
     /// Constant with two or more elements (vector signals, #161).
     ConstantVector {
+        /// Output elements.
         values: Vec<f64>,
     },
+    /// Step from `before` to `after` at `time`.
     Step {
+        /// Step time in seconds.
         time: f64,
+        /// Output before the step time.
         before: f64,
+        /// Output from the step time on.
         after: f64,
     },
+    /// Scalar gain: `y = gain * u`.
     Gain {
+        /// Gain factor.
         gain: f64,
     },
     /// Gain with two or more elements (vector gains, #161).
     GainVector {
+        /// Per-element gain factors.
         gains: Vec<f64>,
     },
     /// Signal routing: one output built from all inputs (#161).
     Mux {
+        /// Width of each input, in port order.
         widths: Vec<usize>,
     },
     /// Signal routing: one input split into several outputs (#161).
     Demux {
+        /// Width of each output, in port order.
         widths: Vec<usize>,
     },
+    /// Sum of the inputs with signs.
     Sum {
+        /// Sign of each input: +1 or -1.
         signs: Vec<i8>,
     },
+    /// Product or quotient of the inputs.
     Product {
+        /// Operation of each input: `*` or `/`.
         ops: Vec<char>,
     },
+    /// Absolute value.
     Abs,
     /// Trigonometric or hyperbolic function (#167).
     Trig {
+        /// The function.
         op: TrigOp,
     },
     /// Sign of the input (#167).
     Signum,
     /// Math Function operator (#168).
     MathFn {
+        /// The function.
         op: MathOp,
     },
     /// Sqrt block operator (#168).
     Sqrt {
+        /// The function.
         op: SqrtOp,
     },
     /// Minimum or maximum of `inputs` signals (#169).
     MinMax {
+        /// True for maximum, false for minimum.
         is_max: bool,
+        /// Number of inputs.
         inputs: u32,
     },
     /// Dead Zone with `lower` and `upper` bounds (#169).
     DeadZone {
+        /// Start of the dead zone.
         lower: f64,
+        /// End of the dead zone.
         upper: f64,
     },
     /// Relational operator (#170).
     Relational {
+        /// The comparison.
         op: RelOp,
     },
     /// Logical operator on `inputs` signals (#170).
     Logic {
+        /// The operator.
         op: LogicOp,
+        /// Number of inputs.
         inputs: u32,
     },
+    /// Adds a constant: `y = u + bias`.
     Bias {
+        /// Added value.
         bias: f64,
     },
+    /// Limits the input to `[lower, upper]`.
     Saturate {
+        /// Upper limit.
         upper: f64,
+        /// Lower limit.
         lower: f64,
     },
     /// criteria: 0 = u2 >= T, 1 = u2 > T, 2 = u2 != 0
     Switch {
+        /// Pass criterion for input 1 (see the variant doc).
         criteria: u8,
+        /// Threshold `T` compared with the control input.
         threshold: f64,
     },
+    /// Scope sink, logged as one channel per input.
     Scope,
     /// Delay by `n` samples (#174); `n == 0` passes the input through.
     Delay {
+        /// Number of samples of delay.
         n: usize,
+        /// Initial output during the first `n` samples.
         x0: f64,
     },
     /// Discrete transfer function realised in controllable canonical form (#174).
     DiscreteTransferFcn {
+        /// State matrix.
         a: Matrix,
+        /// Input vector.
         b: Vec<f64>,
+        /// Output vector.
         c: Vec<f64>,
+        /// Direct feedthrough term.
         d: f64,
+        /// Initial states.
         x0: Vec<f64>,
     },
     /// 1-D Lookup Table (#173).
     Lookup1D {
+        /// Breakpoints, strictly increasing.
         bp: Vec<f64>,
+        /// Table values, one per breakpoint.
         table: Vec<f64>,
+        /// Interpolation between breakpoints.
         interp: Interp1,
+        /// Extrapolation outside the breakpoints.
         extrap: Extrap1,
     },
     /// Display sink, logged as a channel (#172).
     Display,
     /// To Workspace sink, logged as a channel named `variable` (#172).
     ToWorkspace {
+        /// Channel name.
         variable: String,
     },
     /// Data Type Conversion computed in double (#172).
     DataTypeConversion {
+        /// The conversion.
         conv: DtcConv,
     },
     /// Consume an input signal without producing an output.
     Terminator,
+    /// Root-level Outport, logged as a channel.
     Outport {
+        /// Port number (1-based).
         port: u32,
     },
+    /// Continuous integrator: `dx/dt = u`, `y = x`.
     Integrator {
+        /// Initial state.
         x0: f64,
         /// Per-element initial condition when it has two or more elements (#162).
         x0_vec: Option<Vec<f64>>,
     },
+    /// Continuous transfer function in controllable canonical form.
     TransferFcn {
+        /// State matrix.
         a: Matrix,
+        /// Input vector.
         b: Vec<f64>,
+        /// Output vector.
         c: Vec<f64>,
+        /// Direct feedthrough term.
         d: f64,
     },
+    /// Continuous state-space system with one input and one output.
     StateSpace {
+        /// State matrix.
         a: Matrix,
+        /// Input vector.
         b: Vec<f64>,
+        /// Output vector.
         c: Vec<f64>,
+        /// Direct feedthrough term.
         d: f64,
+        /// Initial states.
         x0: Vec<f64>,
     },
+    /// One-sample delay: `y[k] = u[k-1]`.
     UnitDelay {
+        /// Initial output.
         x0: f64,
         /// Per-element initial condition when it has two or more elements (#162).
         x0_vec: Option<Vec<f64>>,
     },
     /// Sample the input at the sample time and hold it (#166).
     ZeroOrderHold,
+    /// Forward Euler discrete integrator.
     DiscreteIntegrator {
+        /// Gain applied to the input before integrating.
         gain: f64,
+        /// Initial state.
         x0: f64,
         /// Per-element initial condition when it has two or more elements (#162).
         x0_vec: Option<Vec<f64>>,
     },
+    /// Continuous parallel PID controller with a derivative filter.
     Pid {
+        /// Proportional gain.
         p: f64,
+        /// Integral gain.
         i: f64,
+        /// Derivative gain.
         d: f64,
+        /// Derivative filter coefficient (rad/s).
         n: f64,
     },
+    /// Time-based sine: `amplitude * sin(frequency * t + phase) + bias`.
     SineWave {
+        /// Peak amplitude.
         amplitude: f64,
+        /// Offset added to the sine.
         bias: f64,
+        /// Frequency in rad/s.
         frequency: f64,
+        /// Phase in radians.
         phase: f64,
     },
+    /// Outputs the simulation time.
     Clock,
     /// Time-based Pulse Generator (#171): `amplitude` for `width_frac` of each period.
     Pulse {
+        /// Pulse height.
         amplitude: f64,
+        /// Period in seconds.
         period: f64,
+        /// Fraction of the period that is high, in (0, 1].
         width_frac: f64,
+        /// Phase delay in seconds before the first pulse.
         delay: f64,
     },
     /// Ramp (#171): `x0` until `start`, then rising at `slope`.
     Ramp {
+        /// Slope in units per second.
         slope: f64,
+        /// Start time in seconds.
         start: f64,
+        /// Output before the start time.
         x0: f64,
     },
 }
@@ -385,18 +510,31 @@ impl IrBlockKind {
 /// Trigonometric function operators (#167).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrigOp {
+    /// `sin(u)`.
     Sin,
+    /// `cos(u)`.
     Cos,
+    /// `tan(u)`.
     Tan,
+    /// `asin(u)`.
     Asin,
+    /// `acos(u)`.
     Acos,
+    /// `atan(u)`.
     Atan,
+    /// `atan2(u1, u2)` (two inputs).
     Atan2,
+    /// `sinh(u)`.
     Sinh,
+    /// `cosh(u)`.
     Cosh,
+    /// `tanh(u)`.
     Tanh,
+    /// `asinh(u)`.
     Asinh,
+    /// `acosh(u)`.
     Acosh,
+    /// `atanh(u)`.
     Atanh,
 }
 
@@ -424,42 +562,69 @@ impl TrigOp {
 /// Math Function operators (#168).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MathOp {
+    /// `e^u`.
     Exp,
+    /// Natural logarithm.
     Log,
+    /// `10^u`.
     TenToU,
+    /// Base-10 logarithm.
     Log10,
+    /// `|u|^2`.
     MagnitudeSquared,
+    /// `u^2`.
     Square,
+    /// Square root.
     Sqrt,
+    /// `u1^u2` (two inputs).
     Pow,
+    /// Complex conjugate (identity for real signals).
     Conj,
+    /// `1/u`.
     Reciprocal,
+    /// `sqrt(u1^2 + u2^2)` (two inputs).
     Hypot,
+    /// Remainder with the sign of `u1` (two inputs).
     Rem,
+    /// Modulus with the sign of `u2` (two inputs).
     Mod,
+    /// Transpose (identity for scalars).
     Transpose,
+    /// Conjugate transpose (identity for real scalars).
     Hermitian,
 }
 
 /// Sqrt block operators (#168).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqrtOp {
+    /// `sqrt(u)`.
     Sqrt,
+    /// `sign(u) * sqrt(|u|)`.
     SignedSqrt,
+    /// `1 / sqrt(u)`.
     RSqrt,
 }
 
 /// Relational operators (#170).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelOp {
+    /// `u1 == u2`.
     Eq,
+    /// `u1 != u2`.
     Ne,
+    /// `u1 < u2`.
     Lt,
+    /// `u1 <= u2`.
     Le,
+    /// `u1 >= u2`.
     Ge,
+    /// `u1 > u2`.
     Gt,
+    /// 1 when the single input is infinite.
     IsInf,
+    /// 1 when the single input is NaN.
     IsNaN,
+    /// 1 when the single input is finite.
     IsFinite,
 }
 
@@ -481,28 +646,41 @@ impl RelOp {
 /// Logical operators (#170).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogicOp {
+    /// All inputs nonzero.
     And,
+    /// Any input nonzero.
     Or,
+    /// Not all inputs nonzero.
     Nand,
+    /// No input nonzero.
     Nor,
+    /// An odd number of inputs nonzero.
     Xor,
+    /// An even number of inputs nonzero.
     Nxor,
+    /// The single input is zero.
     Not,
 }
 
 /// Interpolation of a 1-D Lookup Table (#173).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interp1 {
+    /// Linear interpolation.
     Linear,
+    /// Value of the breakpoint at or below the input.
     Flat,
+    /// Value of the nearest breakpoint.
     Nearest,
+    /// Value of the breakpoint at or above the input.
     Above,
 }
 
 /// Extrapolation of a 1-D Lookup Table (#173).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Extrap1 {
+    /// Continue the end segments linearly.
     Linear,
+    /// Hold the end values.
     Clip,
 }
 
@@ -537,9 +715,13 @@ pub enum DtcConv {
     Boolean,
     /// int8 … uint32: rounded, then saturated or wrapped to the range.
     Int {
+        /// Number of bits: 8, 16 or 32.
         bits: u32,
+        /// True for intN, false for uintN.
         signed: bool,
+        /// Rounding mode.
         round: DtcRound,
+        /// True to saturate on overflow, false to wrap.
         saturate: bool,
     },
 }
@@ -549,7 +731,9 @@ pub enum DtcConv {
 pub enum DtcRound {
     /// Toward zero (also used for Simplest).
     Zero,
+    /// Toward negative infinity.
     Floor,
+    /// Toward positive infinity.
     Ceiling,
     /// Toward +inf at halves: floor(u + 0.5).
     Nearest,
@@ -576,9 +760,13 @@ impl DtcRound {
 /// One logged channel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrLog {
+    /// Channel name in the results.
     pub name: String,
+    /// SID of the logging block.
     pub block_sid: BlockId,
+    /// Input port of the logging block (1-based).
     pub port: u32,
+    /// Logged signal; `None` for an unconnected input (logs 0).
     pub signal: Option<SignalId>,
     /// 1-based element of a vector signal, `None` for a scalar (#164).
     pub element: Option<u32>,

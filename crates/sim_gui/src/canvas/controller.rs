@@ -11,45 +11,75 @@ use sim_core::model::{Branch, Line, Model, PortRef, System, TapPoint};
 use sim_core::path::SystemPath;
 use std::collections::BTreeSet;
 
+/// Pointer travel in pixels before a press becomes a drag.
 pub const DRAG_THRESHOLD_PX: f32 = 4.0;
+/// Zoom factor per scroll pixel: `zoom *= WHEEL_ZOOM_BASE.powf(delta_y)`.
 pub const WHEEL_ZOOM_BASE: f32 = 1.0015;
+/// Zoom factor of one Ctrl+Plus / Ctrl+Minus press.
 pub const KEY_ZOOM_STEP: f32 = 1.25;
+/// Margin in pixels kept around the model by Fit to View.
 pub const FIT_MARGIN_PX: f32 = 20.0;
 
 /// Input events (canvas-local screen coordinates).
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasEvent {
+    /// A mouse button was pressed.
     PointerDown {
+        /// Pointer position in canvas pixels.
         pos: ScreenPos,
+        /// Which button.
         button: PointerButton,
+        /// Modifier keys held.
         mods: Modifiers,
     },
+    /// The pointer moved.
     PointerMove {
+        /// Pointer position in canvas pixels.
         pos: ScreenPos,
+        /// Modifier keys held.
         mods: Modifiers,
     },
+    /// A mouse button was released.
     PointerUp {
+        /// Pointer position in canvas pixels.
         pos: ScreenPos,
+        /// Which button.
         button: PointerButton,
+        /// Modifier keys held.
         mods: Modifiers,
     },
+    /// The primary button was double-clicked.
     DoubleClick {
+        /// Pointer position in canvas pixels.
         pos: ScreenPos,
+        /// Modifier keys held.
         mods: Modifiers,
     },
+    /// The wheel or touchpad scrolled.
     Scroll {
+        /// Pointer position in canvas pixels.
         pos: ScreenPos,
+        /// Scroll amount in pixels.
         delta: ScreenVec,
+        /// Modifier keys held.
         mods: Modifiers,
     },
+    /// A key was pressed or released.
     Key {
+        /// The key.
         key: CanvasKey,
+        /// True on press, false on release.
         pressed: bool,
+        /// Modifier keys held.
         mods: Modifiers,
     },
+    /// The pointer left the canvas.
     PointerLeft,
+    /// A block was dropped from the Library Browser.
     DropBlock {
+        /// Pointer position in canvas pixels.
         pos: ScreenPos,
+        /// Type of the dropped block.
         block_type: String,
     },
 }
@@ -57,35 +87,60 @@ pub enum CanvasEvent {
 /// Pointer buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PointerButton {
+    /// Left button.
     Primary,
+    /// Right button.
     Secondary,
+    /// Middle button.
     Middle,
 }
 
 /// Keys handled by the canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanvasKey {
+    /// Delete key.
     Delete,
+    /// Backspace key.
     Backspace,
+    /// Escape key.
     Escape,
+    /// Space bar.
     Space,
+    /// Left arrow key.
     ArrowLeft,
+    /// Right arrow key.
     ArrowRight,
+    /// Up arrow key.
     ArrowUp,
+    /// Down arrow key.
     ArrowDown,
+    /// Letter A.
     A,
+    /// Letter Z.
     Z,
+    /// Letter Y.
     Y,
+    /// Letter C.
     C,
+    /// Letter X.
     X,
+    /// Letter V.
     V,
+    /// Letter D.
     D,
+    /// Letter G.
     G,
+    /// Letter R.
     R,
+    /// Letter I.
     I,
+    /// Plus (or equals) key.
     Plus,
+    /// Minus key.
     Minus,
+    /// Digit 0.
     Zero,
+    /// Enter key.
     Enter,
 }
 
@@ -98,11 +153,17 @@ enum Axis {
 /// Where a line being drawn starts.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LineStart {
+    /// From an output port.
     Output(PortRef),
+    /// From an input port (drawn backwards).
     Input(PortRef),
+    /// From a point on an existing line (a new branch).
     Branch {
+        /// The line to branch from.
         line: LineId,
+        /// Branch indices to the polyline that is tapped; empty for the trunk.
         branch: Vec<usize>,
+        /// Where on that polyline the branch starts.
         tap: TapPoint,
     },
 }
@@ -145,34 +206,55 @@ enum Interaction {
 /// Actions the application must perform.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanvasAction {
+    /// Apply an editing command (with undo).
     Execute(Command),
+    /// Open the parameter dialog of a block.
     OpenBlockDialog(BlockId),
+    /// Undo the last edit.
     Undo,
+    /// Redo the last undone edit.
     Redo,
+    /// Copy the selection to the clipboard.
     Copy,
+    /// Cut the selection to the clipboard.
     Cut,
+    /// Paste the clipboard.
     Paste {
+        /// Model position for the pasted items.
         at: Point,
     },
+    /// Duplicate blocks by Ctrl-dragging them.
     DuplicateBlocks {
+        /// Blocks to duplicate.
         blocks: Vec<BlockId>,
+        /// Horizontal offset in model units.
         dx: f64,
+        /// Vertical offset in model units.
         dy: f64,
     },
+    /// Fit the whole system in the view.
     FitToView,
+    /// Open the Quick Insert popup.
     QuickInsert {
+        /// Model position for the new block.
         at: Point,
     },
+    /// Show the contents of a subsystem.
     OpenSubsystem(BlockId),
+    /// Show the parent system.
     GoToParent,
+    /// Group the selected blocks into a subsystem.
     CreateSubsystem,
+    /// Show a message in the status bar.
     Status(String),
 }
 
 /// Selected items.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Selection {
+    /// Selected blocks.
     pub blocks: BTreeSet<BlockId>,
+    /// Selected lines.
     pub lines: BTreeSet<LineId>,
 }
 
@@ -197,17 +279,24 @@ impl Selection {
 /// Data for drawing transient feedback.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct CanvasPreview {
+    /// Blocks being dragged and the current offset (dx, dy) in model units.
     pub drag: Option<(Vec<BlockId>, f64, f64)>,
+    /// Rubber-band rectangle in model coordinates.
     pub rubber_band: Option<Rect>,
+    /// Start and end of a line being drawn, in model coordinates.
     pub drawing_line: Option<(Point, Point)>,
 }
 
 /// The controller.
 #[derive(Debug, Clone)]
 pub struct CanvasController {
+    /// Model-to-screen transform.
     pub view: ViewTransform,
+    /// Selected blocks and lines.
     pub selection: Selection,
+    /// Canvas size in pixels.
     pub viewport: ScreenVec,
+    /// Last pointer position, used for Paste.
     pub last_pointer: Option<ScreenPos>,
     interaction: Interaction,
 }

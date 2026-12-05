@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 )]
 pub struct Cli {
     #[command(subcommand)]
+    /// Subcommand to run; `None` opens the GUI.
     pub command: Option<CliCommand>,
 }
 
@@ -26,29 +27,41 @@ pub struct Cli {
 #[derive(Subcommand, Debug, PartialEq)]
 pub enum CliCommand {
     /// Open the GUI
-    Gui { file: Option<PathBuf> },
+    Gui {
+        /// Model file to open (JSON or SLX)
+        file: Option<PathBuf>,
+    },
     /// Generate Python code from a model JSON
     Codegen {
+        /// Model JSON to generate code from
         model: PathBuf,
         #[arg(short = 'o', long = "output")]
+        /// Path of the Python file to write
         output: PathBuf,
     },
     /// Generate, run and check a model
     Run {
+        /// Model JSON to simulate
         model: PathBuf,
         #[arg(long = "out-dir")]
+        /// Directory for the script and the result files
         out_dir: PathBuf,
         #[arg(long)]
+        /// Python interpreter to use (default: auto-detect)
         python: Option<PathBuf>,
         #[arg(long = "keep-script")]
+        /// Keep the generated script after the run
         keep_script: bool,
         /// Give up after this many seconds (default: no limit)
         #[arg(long, value_parser = parse_timeout)]
         timeout: Option<f64>,
     },
+    /// Serve the Model Context Protocol on stdin/stdout (for AI assistants)
+    Mcp,
     /// Check the Python environment
     CheckPython {
         #[arg(long)]
+        /// Python interpreter to check (default: auto-detect)
         python: Option<PathBuf>,
     },
 }
@@ -275,6 +288,7 @@ pub fn run_cli(cmd: &CliCommand) -> i32 {
             run_run(model, out_dir, python.as_deref(), *keep_script, timeout)
         }
         CliCommand::CheckPython { python } => run_check_python(python.as_deref()),
+        CliCommand::Mcp => crate::mcp::run_mcp(),
     }
 }
 

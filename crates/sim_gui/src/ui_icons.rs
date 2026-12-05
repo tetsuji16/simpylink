@@ -8,55 +8,105 @@ use egui::{Color32, CornerRadius, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2};
 /// Icon identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiIcon {
+    /// Icon for new.
     New,
+    /// Icon for open.
     Open,
+    /// Icon for save.
     Save,
+    /// Icon for print.
     Print,
+    /// Icon for library browser.
     LibraryBrowser,
+    /// Icon for model settings.
     ModelSettings,
+    /// Icon for log signals.
     LogSignals,
+    /// Icon for step back.
     StepBack,
+    /// Icon for run.
     Run,
+    /// Icon for step forward.
     StepForward,
+    /// Icon for stop.
     Stop,
+    /// Icon for data inspector.
     DataInspector,
+    /// Icon for update model.
     UpdateModel,
+    /// Icon for diagnostics.
     Diagnostics,
+    /// Icon for subsystem.
     Subsystem,
+    /// Icon for undo.
     Undo,
+    /// Icon for redo.
     Redo,
+    /// Icon for cut.
     Cut,
+    /// Icon for copy.
     Copy,
+    /// Icon for paste.
     Paste,
+    /// Icon for delete.
     Delete,
+    /// Icon for select all.
     SelectAll,
+    /// Icon for zoom in.
     ZoomIn,
+    /// Icon for zoom out.
     ZoomOut,
+    /// Icon for zoom to 100%.
     Zoom100,
+    /// Icon for fit view.
     FitView,
+    /// Icon for the Python code viewer.
     PythonCode,
+    /// Icon for Python export.
     ExportPython,
+    /// Icon for SLX export.
     ExportSlx,
+    /// Icon for back.
     Back,
+    /// Icon for forward.
     Forward,
+    /// Icon for up.
     Up,
+    /// Icon for search.
     Search,
+    /// Icon for help.
     Help,
+    /// Icon for annotation.
     Annotation,
+    /// Icon for image.
     Image,
+    /// Icon for area.
     Area,
+    /// Icon for camera.
     Camera,
+    /// Icon for hide panel.
     HidePanel,
+    /// Icon for model.
     Model,
+    /// Icon for fast restart.
     FastRestart,
+    /// Icon for zoom x.
     ZoomX,
+    /// Icon for zoom y.
     ZoomY,
+    /// Icon for pan.
     Pan,
+    /// Icon for legend.
     Legend,
+    /// Icon for style.
     Style,
+    /// Icon for cursors.
     Cursors,
+    /// Icon for statistics.
     Statistics,
+    /// Icon for peak finder.
     PeakFinder,
+    /// Icon for bilevel.
     Bilevel,
 }
 

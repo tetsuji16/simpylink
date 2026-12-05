@@ -9,15 +9,24 @@ use sim_core::model::{PortRef, System};
 /// What is under the pointer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HitTarget {
+    /// An output port.
     OutputPort(PortRef),
+    /// An input port.
     InputPort(PortRef),
+    /// A block body.
     Block(BlockId),
+    /// A point on a line or one of its branches.
     Line {
+        /// The line.
         line: LineId,
+        /// Branch indices from the root to the hit polyline; empty for the trunk.
         branch: Vec<usize>,
+        /// Index of the hit segment, from 0.
         segment: u32,
+        /// Position along the segment, 0.0 to 1.0.
         t: f64,
     },
+    /// Nothing (the canvas background).
     Empty,
 }
 

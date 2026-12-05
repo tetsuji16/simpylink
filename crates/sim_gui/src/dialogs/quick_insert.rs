@@ -5,9 +5,13 @@ use sim_core::library::{registry, BlockSpec};
 /// Popup state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct QuickInsertState {
+    /// Model position where the block is inserted.
     pub at: Point,
+    /// Search text.
     pub query: String,
+    /// Index of the highlighted result.
     pub highlighted: usize,
+    /// True until the search field has taken keyboard focus.
     pub focus_requested: bool,
 }
 

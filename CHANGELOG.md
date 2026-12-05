@@ -3,6 +3,15 @@
 All notable changes to simpylink are listed here. Versions follow the
 `[workspace.package] version` in `Cargo.toml`.
 
+## Unreleased
+
+### Added
+- `simpylink mcp`: a Model Context Protocol server over stdio with tools to list
+  blocks, validate, generate Python, simulate, and import or export SLX (#231).
+
+### Changed
+- Every public item has a doc comment and `missing_docs` is checked (#211).
+
 ## 0.3.0 - 2026-12-05
 
 First tagged release. Archives for Linux, Windows and macOS (Intel and Apple

@@ -10,9 +10,13 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Clipboard content.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClipboardPayload {
+    /// Format name; must be `simpylink-clipboard`.
     pub format: String,
+    /// Clipboard format version.
     pub version: u32,
+    /// Copied blocks, with their original SIDs.
     pub blocks: Vec<Block>,
+    /// Lines whose ends are all among the copied blocks.
     pub lines: Vec<Line>,
 }
 

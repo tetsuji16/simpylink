@@ -2,9 +2,13 @@
 use sim_core::geom::{Point, Rect};
 use sim_core::model::{Orientation, System};
 
+/// Pointer distance, in screen pixels, within which a port is hit.
 pub const PORT_HIT_RADIUS_PX: f32 = 8.0;
+/// Pointer distance, in screen pixels, within which a line is hit.
 pub const LINE_HIT_DISTANCE_PX: f32 = 5.0;
+/// Width of an unconnected-port chevron in model units.
 pub const CHEVRON_W: f64 = 6.0;
+/// Height of an unconnected-port chevron in model units.
 pub const CHEVRON_H: f64 = 8.0;
 
 pub use sim_core::ports::{

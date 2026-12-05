@@ -1,4 +1,5 @@
 //! sim_runner: runs generated Python scripts in a separate process (DES-04 §6).
+#![warn(missing_docs)]
 
 pub mod process;
 pub mod python;

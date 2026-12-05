@@ -24,9 +24,13 @@ pub const MAX_RUN_LOG_LINES: usize = 10_000;
 
 /// An open model.
 pub struct Document {
+    /// The model.
     pub model: Model,
+    /// File the model was loaded from or saved to; `None` if untitled.
     pub file: Option<PathBuf>,
+    /// Undo/redo history.
     pub history: History,
+    /// System shown on the canvas.
     pub path: SystemPath,
     /// SLX data kept for export (M5).
     pub slx: Option<sim_slx::PreservedData>,
@@ -48,44 +52,67 @@ impl Document {
 /// Action awaiting the "Save changes?" answer.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PendingAction {
+    /// Start a new model.
     New,
+    /// Open the given file.
     Open(PathBuf),
+    /// Quit the application.
     Quit,
 }
 
 /// Result of save().
 #[derive(Debug, Clone, PartialEq)]
 pub enum SaveResult {
+    /// The model was written to its file.
     Saved,
+    /// The model has no file yet; ask for a path.
     NeedsPath,
 }
 
 /// Generated code viewer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CodeViewState {
+    /// Generated Python source.
     pub source: String,
+    /// Suggested file name.
     pub file_name: String,
+    /// Diagnostics, when code could not be generated.
     pub diagnostics: Vec<Diagnostic>,
+    /// Model revision the code was generated from.
     pub revision: u64,
 }
 
 /// All application state.
 pub struct AppState {
+    /// The open model.
     pub doc: Document,
+    /// Canvas interaction state.
     pub canvas: CanvasController,
+    /// True to show the Library Browser.
     pub show_library: bool,
+    /// True to show the bottom panel (diagnostics and run log).
     pub show_bottom: bool,
+    /// Status bar text.
     pub status: String,
+    /// Copied blocks and lines.
     pub clipboard: Option<ClipboardPayload>,
+    /// Text to put on the system clipboard on the next frame.
     pub pending_system_copy: Option<String>,
+    /// Block Parameters dialog, when open.
     pub param_dialog: Option<ParamDialogState>,
+    /// Model Settings dialog, when open.
     pub settings_dialog: Option<SettingsDialogState>,
     /// Model Variables dialog, when open (#157).
     pub variables_dialog: Option<crate::dialogs::variables::VariablesDialog>,
+    /// Quick Insert popup, when open.
     pub quick_insert: Option<QuickInsertState>,
+    /// Action waiting for the "Save changes?" answer.
     pub confirm: Option<PendingAction>,
+    /// Simulation run state.
     pub sim: SimSession,
+    /// Diagnostics of the last update or run.
     pub diagnostics: Vec<Diagnostic>,
+    /// Results of the last successful run.
     pub results: Option<SimResults>,
     /// Series of each open Scope extracted from `results`, built on first use and
     /// cleared whenever `results` changes (#214).
@@ -96,15 +123,23 @@ pub struct AppState {
     pub results_revision: Option<u64>,
     /// Output of the current or last run; at most [`MAX_RUN_LOG_LINES`] lines.
     pub run_log: std::collections::VecDeque<String>,
+    /// Blocks whose Scope window is open.
     pub open_scopes: BTreeSet<BlockId>,
+    /// True to reset the Scope axes on the next frame.
     pub scope_reset: bool,
+    /// Generated code viewer, when open.
     pub code_view: Option<CodeViewState>,
+    /// Incremented on every model change.
     pub revision: u64,
     /// `revision` when the current or most recent run was started.
     run_started_revision: Option<u64>,
+    /// Library Browser search text.
     pub library_filter: String,
+    /// Python environment problem to show, if any.
     pub python_error: Option<String>,
+    /// SLX import report lines to show, if any.
     pub import_report: Option<Vec<String>>,
+    /// True once the user agreed to quit.
     pub quit_confirmed: bool,
     /// Fit the view (max 100%) once the canvas size is known (set after opening a file).
     pub fit_pending: bool,

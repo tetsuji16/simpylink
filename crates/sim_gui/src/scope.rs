@@ -14,7 +14,9 @@ use sim_runner::SimResults;
 /// One plotted series.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScopeSeries {
+    /// Legend label.
     pub label: String,
+    /// (time, value) samples.
     pub points: Vec<[f64; 2]>,
 }
 
@@ -265,13 +267,16 @@ pub enum ScopeMode {
 pub enum ScopeAction {
     /// "Settings" — open the Scope block parameters.
     Parameters,
+    /// Start a simulation run.
     Run,
+    /// Stop the running simulation.
     Stop,
 }
 
 /// Information the Scope window shows but does not own.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScopeInfo {
+    /// True while a simulation is running.
     pub running: bool,
     /// Simulation time of the last sample, if any results exist.
     pub sim_time: Option<f64>,
@@ -284,8 +289,11 @@ pub struct ScopeInfo {
 /// Per-window view state.
 #[derive(Debug, Clone, Default)]
 pub struct ScopeView {
+    /// Selected tab (input port index).
     pub tab: usize,
+    /// Mouse mode of the plot (zoom or pan).
     pub mode: ScopeMode,
+    /// True to show the legend.
     pub legend: bool,
     pending: Option<[f64; 4]>,
     press: Option<Pos2>,

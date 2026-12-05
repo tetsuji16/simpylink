@@ -12,9 +12,13 @@ use std::path::Path;
 /// What happened during import.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ImportReport {
+    /// Informational notes about the conversion.
     pub info: Vec<String>,
+    /// Things that were converted approximately.
     pub warnings: Vec<String>,
+    /// Unsupported blocks as (path, block type).
     pub unsupported_blocks: Vec<(String, String)>,
+    /// Things that were dropped and will not be written back.
     pub dropped: Vec<String>,
     /// Kept unchanged on export (simpylink cannot edit them) (#178).
     pub preserved: Vec<String>,
@@ -45,7 +49,9 @@ impl ImportReport {
 /// Original package, kept for export.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreservedData {
+    /// The original package, kept for lossless write-back.
     pub package: OpcPackage,
+    /// True when subsystems were stored in separate system parts.
     pub split_systems: bool,
     /// simpylink BlockId to original SLX SID string.
     pub sid_map: BTreeMap<BlockId, String>,
@@ -67,8 +73,11 @@ impl Default for PreservedData {
 /// Import result.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlxImport {
+    /// The converted model.
     pub model: Model,
+    /// What was converted, approximated, kept or dropped.
     pub report: ImportReport,
+    /// Data needed to write the file back without losing content.
     pub preserved: PreservedData,
 }
 

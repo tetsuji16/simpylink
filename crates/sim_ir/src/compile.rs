@@ -17,13 +17,16 @@ use std::collections::{BTreeMap, BTreeSet};
 /// Successful compilation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompiledModel {
+    /// The compiled model.
     pub ir: SimIr,
+    /// Warnings and infos found while compiling.
     pub diagnostics: Vec<Diagnostic>,
 }
 
 /// Failed compilation (contains at least one error).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CompileFailure {
+    /// All diagnostics; at least one is an error.
     pub diagnostics: Vec<Diagnostic>,
 }
 

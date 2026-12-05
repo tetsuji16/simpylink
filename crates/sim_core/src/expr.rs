@@ -4,8 +4,11 @@ use crate::workspace::Workspace;
 /// Row-major matrix.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Matrix {
+    /// Number of rows.
     pub rows: usize,
+    /// Number of columns.
     pub cols: usize,
+    /// Elements in row-major order (`rows * cols` values).
     pub data: Vec<f64>,
 }
 
@@ -27,7 +30,9 @@ impl Matrix {
 /// Result of evaluating an expression.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    /// A single number.
     Scalar(f64),
+    /// A vector or matrix.
     Matrix(Matrix),
 }
 
@@ -65,7 +70,9 @@ impl Value {
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error("{message} (at byte {pos})")]
 pub struct ExprError {
+    /// English description of the problem.
     pub message: String,
+    /// Byte offset in the expression text.
     pub pos: usize,
 }
 

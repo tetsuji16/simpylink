@@ -4,8 +4,11 @@ use sim_core::geom::Point;
 use sim_core::ids::LineId;
 use sim_core::model::{Branch, Line, Orientation, PortRef, System, TapPoint};
 
+/// Length in model units of the straight piece leaving a port.
 pub const STUB: f64 = 15.0;
+/// Clearance in model units kept around blocks by feedback routes.
 pub const FEEDBACK_GAP: f64 = 20.0;
+/// Length in model units of a line that has no destination.
 pub const DANGLING_STUB: f64 = 20.0;
 /// Vertical space reserved under a block for its name label.
 pub const NAME_CLEARANCE: f64 = 18.0;
@@ -40,15 +43,20 @@ fn feedback_level(
 /// One polyline of a line tree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PathNode {
+    /// Vertices in model coordinates.
     pub points: Vec<Point>,
+    /// Input port at the end; `None` if dangling.
     pub dst: Option<PortRef>,
+    /// Branches that start on this polyline.
     pub children: Vec<PathNode>,
 }
 
 /// Rendered path of a line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinePath {
+    /// The line.
     pub line: LineId,
+    /// The trunk polyline and its branches.
     pub root: PathNode,
 }
 

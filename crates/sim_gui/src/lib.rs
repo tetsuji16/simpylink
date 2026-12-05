@@ -3,6 +3,7 @@
 //! Pure logic (testable without egui): `canvas::{view, geometry, route, hit, controller}`,
 //! `state`, `sim`, `scope::scope_series`, dialog states. The egui layer is `app`,
 //! `canvas::widget`, `panels` and the `show_*` functions.
+#![warn(missing_docs)]
 pub mod app;
 pub mod canvas;
 pub mod dialogs;

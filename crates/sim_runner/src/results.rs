@@ -25,20 +25,30 @@ fn read_result_file(path: &Path, name: &str) -> Result<String, ResultsError> {
 /// results.meta.json.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ResultsMeta {
+    /// File format name; must be `simpylink-results`.
     pub format: String,
+    /// File format version; must be 1.
     pub format_version: u32,
+    /// Model name the results belong to.
     pub model: String,
+    /// Run status reported by the script (`ok` or `error`).
     pub status: String,
+    /// Error message when `status` is `error`; `None` otherwise.
     pub error: Option<String>,
+    /// Number of time samples in the CSV file.
     pub num_samples: usize,
+    /// Logged channels in CSV column order (after `time`).
     pub channels: Vec<MetaChannel>,
 }
 
 /// Channel metadata.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct MetaChannel {
+    /// Channel name (CSV column header).
     pub name: String,
+    /// SID of the logging block.
     pub block_sid: u32,
+    /// Input port of the logging block (1-based).
     pub port: u32,
     /// 1-based element of a vector signal; absent for scalars and older files (#164).
     #[serde(default)]

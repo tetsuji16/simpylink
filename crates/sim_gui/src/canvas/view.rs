@@ -4,20 +4,27 @@ use sim_core::geom::{Point, Rect};
 /// Position in canvas-local logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ScreenPos {
+    /// Horizontal position in pixels.
     pub x: f32,
+    /// Vertical position in pixels.
     pub y: f32,
 }
 /// Vector in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ScreenVec {
+    /// Horizontal extent in pixels.
     pub x: f32,
+    /// Vertical extent in pixels.
     pub y: f32,
 }
 /// Keyboard modifiers (ctrl = Command on macOS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Modifiers {
+    /// Ctrl (Cmd on macOS) is held.
     pub ctrl: bool,
+    /// Shift is held.
     pub shift: bool,
+    /// Alt (Option on macOS) is held.
     pub alt: bool,
 }
 
@@ -47,7 +54,9 @@ impl std::ops::Sub for ScreenPos {
 /// offset = screen position of the model origin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewTransform {
+    /// Screen position of the model origin.
     pub offset: ScreenVec,
+    /// Screen pixels per model unit, between `MIN_ZOOM` and `MAX_ZOOM`.
     pub zoom: f32,
 }
 
@@ -58,7 +67,9 @@ impl Default for ViewTransform {
 }
 
 impl ViewTransform {
+    /// Smallest zoom factor.
     pub const MIN_ZOOM: f32 = 0.1;
+    /// Largest zoom factor.
     pub const MAX_ZOOM: f32 = 10.0;
     /// 100 %, origin at the top-left.
     pub fn identity() -> Self {

@@ -39,6 +39,14 @@ cargo run -p sim_app -- codegen tests/fixtures/models/step_gain_scope.json -o st
 
 GUI: drag blocks from the Library Browser, drag from an output port to an input port to connect (Ctrl+drag or right-drag on a line to branch), double-click a block for parameters, **Ctrl+T / F5** to run, double-click a Scope to see the result. Set `SIMPYLINK_PYTHON` if Python 3.10+ is not found automatically.
 
+## MCP サーバー（AI アシスタントから使う）
+
+`simpylink mcp` は Model Context Protocol のサーバーを標準入出力で起動します。Claude などの MCP クライアントから、モデルの検証・Python 生成・シミュレーション・SLX の読み書きを呼び出せます。詳しくは [docs/mcp.md](docs/mcp.md)。
+
+```json
+{ "mcpServers": { "simpylink": { "command": "simpylink", "args": ["mcp"] } } }
+```
+
 ## 何を作るか
 
 ```text

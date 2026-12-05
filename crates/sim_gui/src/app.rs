@@ -18,7 +18,9 @@ use std::path::PathBuf;
 
 /// The eframe application.
 pub struct SimpylinkApp {
+    /// All application state.
     pub state: AppState,
+    /// File given on the command line, opened on the first frame.
     pub initial_file: Option<PathBuf>,
     bottom_tab: usize,
     toolstrip: Toolstrip,
