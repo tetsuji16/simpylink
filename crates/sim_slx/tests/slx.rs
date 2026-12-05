@@ -564,7 +564,8 @@ fn changed_lines_are_rebuilt_and_non_split_systems_are_patched() {
     let out = read_package(&write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap()).unwrap();
     let xml = String::from_utf8_lossy(&out.part("simulink/systems/system_root.xml").unwrap().data);
     assert!(!xml.contains("ZOrder"));
-    assert!(!xml.contains("Points"));
+    // Rebuilt lines keep their bend points since #176.
+    assert!(xml.contains("<P Name=\"Points\">[0, 20]</P>"));
     assert!(xml.contains("2#in:1"));
     assert!(!xml.contains("3#in:1"));
     assert_eq!(
@@ -1127,4 +1128,59 @@ fn ramp_is_a_library_reference() {
     let ramp = back.root.blocks.iter().find(|b| b.name == "Ramp").unwrap();
     assert_eq!(ramp.block_type, "Ramp");
     assert_eq!(ramp.params.get("slope").map(String::as_str), Some("2"));
+}
+
+const POINTS_ROOT: &str = r#"<System><Block BlockType="Constant" Name="C" SID="1"><P Name="Position">[10, 10, 40, 40]</P></Block><Block BlockType="Gain" Name="G" SID="2"><P Name="Position">[100, 40, 130, 70]</P></Block><Block BlockType="Scope" Name="S" SID="3"><P Name="Position">[100, 100, 130, 130]</P></Block><Line><P Name="Src">1#out:1</P><P Name="Points">LINE_POINTS</P><Branch><P Name="Points">[0, 30]</P><P Name="Dst">2#in:1</P></Branch><Branch><P Name="Points">[0, 90]</P><P Name="Dst">3#in:1</P></Branch></Line></System>"#;
+
+fn points_zip(line_points: &str) -> Vec<u8> {
+    let root = POINTS_ROOT.replace("LINE_POINTS", line_points);
+    make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root.as_bytes()),
+    ])
+}
+
+/// #176: relative Points become absolute bend points, and are written back.
+#[test]
+fn line_points_are_read_and_written() {
+    use sim_core::geom::Point;
+    use sim_core::model::TapPoint;
+    let imp = read_slx_bytes(&points_zip("[20, 0]"), "m").unwrap();
+    let line = &imp.model.root.lines[0];
+    assert_eq!(line.points, vec![Point::new(60.0, 25.0)]);
+    assert_eq!(line.dst, None);
+    let tap = TapPoint { segment: 0, t: 1.0 };
+    assert_eq!(line.branches[0].points, vec![Point::new(60.0, 55.0)]);
+    assert_eq!(line.branches[0].tap, tap);
+    assert_eq!(line.branches[1].points, vec![Point::new(60.0, 115.0)]);
+    assert_eq!(line.branches[1].tap, tap);
+    let out = write_slx_bytes(&imp.model, None).unwrap();
+    assert_eq!(read_slx_bytes(&out, "m").unwrap().model, imp.model);
+    let xml = read_package(&out)
+        .unwrap()
+        .parts
+        .iter()
+        .find(|p| p.name.ends_with("blockdiagram.xml"))
+        .map(|p| String::from_utf8_lossy(&p.data).to_string())
+        .unwrap();
+    for p in ["[20, 0]", "[0, 30]", "[0, 90]"] {
+        assert!(
+            xml.contains(&format!("<P Name=\"Points\">{p}</P>")),
+            "{p}: {xml}"
+        );
+    }
+}
+
+/// #176: malformed Points are dropped with one warning; the file still opens.
+#[test]
+fn malformed_line_points_are_routed_automatically() {
+    let imp = read_slx_bytes(&points_zip("[1, 2, 3]"), "m").unwrap();
+    assert!(imp.model.root.lines[0].points.is_empty());
+    let warnings: Vec<_> = imp
+        .report
+        .warnings
+        .iter()
+        .filter(|w| w.contains("Points"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", imp.report.warnings);
 }

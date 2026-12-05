@@ -2,7 +2,7 @@
 use crate::error::SlxError;
 use crate::opc::{read_package, write_package, OpcPackage};
 use crate::xml::{parse_xml, write_xml, XmlDocument, XmlElement, XmlNode};
-use sim_core::geom::Rect;
+use sim_core::geom::{Point, Rect};
 use sim_core::ids::{BlockId, LineId};
 use sim_core::library::{fill_default_params, spec, OPAQUE_INPUTS, OPAQUE_OUTPUTS};
 use sim_core::model::*;
@@ -493,6 +493,77 @@ fn parse_num_list(s: &str) -> (Vec<f64>, Option<String>) {
     (values, bad)
 }
 
+/// `[dx1, dy1; dx2, dy2]` as offsets; None unless every row has two numbers (#176).
+fn parse_points(text: &str) -> Option<Vec<(f64, f64)>> {
+    let inner = text.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inner.is_empty() {
+        return Some(vec![]);
+    }
+    inner
+        .split(';')
+        .map(|row| {
+            let nums: Vec<f64> = row
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|t| !t.is_empty())
+                .map(|t| t.parse::<f64>().ok().filter(|v| v.is_finite()))
+                .collect::<Option<Vec<f64>>>()?;
+            match nums.as_slice() {
+                [dx, dy] => Some((*dx, *dy)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Position of an output port of a block in `sys`, if its port count is known.
+pub(crate) fn output_port_point(sys: &System, r: PortRef) -> Option<Point> {
+    let b = sys.blocks.iter().find(|b| b.sid == r.block)?;
+    let ports = sim_core::ports::block_ports(b);
+    ports
+        .outputs
+        .get((r.port as usize).checked_sub(1)?)
+        .copied()
+}
+
+/// Position of an input port of a block in `sys`, if its port count is known.
+fn input_port_point(sys: &System, r: PortRef) -> Option<Point> {
+    let b = sys.blocks.iter().find(|b| b.sid == r.block)?;
+    let ports = sim_core::ports::block_ports(b);
+    ports.inputs.get((r.port as usize).checked_sub(1)?).copied()
+}
+
+/// Where `p` lies on `polyline`: the end of the segment that ends at it, the start
+/// of the first segment, or the middle of the first segment when it is elsewhere.
+fn tap_at(polyline: &[Point], p: Point) -> TapPoint {
+    let same = |a: Point| (a.x - p.x).abs() < 1e-9 && (a.y - p.y).abs() < 1e-9;
+    if let Some(i) = polyline.iter().skip(1).position(|v| same(*v)) {
+        return TapPoint {
+            segment: u32::try_from(i).unwrap_or(0),
+            t: 1.0,
+        };
+    }
+    let t = if polyline.first().is_some_and(|v| same(*v)) {
+        0.0
+    } else {
+        0.5
+    };
+    TapPoint { segment: 0, t }
+}
+
+/// Bend points as `[dx1, dy1; …]` offsets from `start` (#176).
+pub(crate) fn points_text(start: Point, points: &[Point]) -> String {
+    let mut at = start;
+    let rows: Vec<String> = points
+        .iter()
+        .map(|p| {
+            let row = format!("{}, {}", fmt_num(p.x - at.x), fmt_num(p.y - at.y));
+            at = *p;
+            row
+        })
+        .collect();
+    format!("[{}]", rows.join("; "))
+}
+
 fn parse_port_ref(s: &str, want_in: bool, sid_map: &BTreeMap<String, BlockId>) -> Option<PortRef> {
     let (sid, rest) = s.trim().split_once('#')?;
     let (kind, n) = rest.split_once(':')?;
@@ -515,6 +586,8 @@ struct Reader<'a> {
     sid_occurrences: BTreeMap<String, usize>,
     physical: usize,
     orientation_approximated: usize,
+    /// Lines whose bend points were dropped because the source port is unknown (#176).
+    unplaced_lines: usize,
 }
 
 impl Reader<'_> {
@@ -542,10 +615,17 @@ impl Reader<'_> {
                 sys.insert_block_sorted(blk);
             }
         }
+        let unplaced_before = self.unplaced_lines;
         for l in sys_el.children_named("Line") {
-            if let Some(line) = self.line(l, path) {
+            if let Some(line) = self.line(l, path, &sys) {
                 sys.insert_line_sorted(line);
             }
+        }
+        let unplaced = self.unplaced_lines - unplaced_before;
+        if unplaced > 0 {
+            self.report.info.push(format!(
+                "{path}: {unplaced} lines are routed automatically (source port position unknown)"
+            ));
         }
         let physical = self.physical - physical_before;
         if physical > 0 {
@@ -756,7 +836,38 @@ impl Reader<'_> {
         Some(blk)
     }
 
-    fn branches(&mut self, e: &XmlElement, path: &str) -> (Option<PortRef>, Vec<Branch>) {
+    /// Absolute bend points of `e` from its relative `Points`, starting at `start`
+    /// (#176). Without a known start, or with malformed Points, there are none.
+    fn points(&mut self, e: &XmlElement, path: &str, start: Option<Point>) -> Vec<Point> {
+        let ps = p_map(e);
+        let (Some(start), Some(text)) = (start, ps.get("Points")) else {
+            return vec![];
+        };
+        match parse_points(text) {
+            Some(offsets) => offsets
+                .iter()
+                .scan(start, |at, (dx, dy)| {
+                    *at = Point::new(at.x + dx, at.y + dy);
+                    Some(*at)
+                })
+                .collect(),
+            None => {
+                self.report.warnings.push(format!(
+                    "{path}: line Points '{text}' could not be read; routed automatically"
+                ));
+                vec![]
+            }
+        }
+    }
+
+    fn branches(
+        &mut self,
+        e: &XmlElement,
+        path: &str,
+        start: Option<Point>,
+        own_points: &[Point],
+        sys: &System,
+    ) -> (Option<PortRef>, Vec<Branch>) {
         let ps = p_map(e);
         let dst = ps.get("Dst").and_then(|d| {
             if d.contains("#lconn:") || d.contains("#rconn:") {
@@ -770,12 +881,24 @@ impl Reader<'_> {
             }
             r
         });
+        // Branches start where this element's bend points end (#176).
+        let branch_start = own_points.last().copied().or(start);
+        let mut polyline: Vec<Point> = start
+            .into_iter()
+            .chain(own_points.iter().copied())
+            .collect();
+        if let Some(end) = dst.and_then(|d| input_port_point(sys, d)) {
+            polyline.push(end);
+        }
         let mut brs = vec![];
         for b in e.children_named("Branch") {
-            let (d, sub) = self.branches(b, path);
+            let points = self.points(b, path, branch_start);
+            let (d, sub) = self.branches(b, path, branch_start, &points, sys);
             brs.push(Branch {
-                tap: TapPoint { segment: 0, t: 0.5 },
-                points: vec![],
+                tap: branch_start
+                    .map(|p| tap_at(&polyline, p))
+                    .unwrap_or(TapPoint { segment: 0, t: 0.5 }),
+                points,
                 dst: d,
                 branches: sub,
             });
@@ -783,7 +906,7 @@ impl Reader<'_> {
         (dst, brs)
     }
 
-    fn line(&mut self, l: &XmlElement, path: &str) -> Option<Line> {
+    fn line(&mut self, l: &XmlElement, path: &str, sys: &System) -> Option<Line> {
         let ps = p_map(l);
         fn physical(e: &XmlElement) -> bool {
             let props = p_map(e);
@@ -810,12 +933,20 @@ impl Reader<'_> {
                 .push(format!("{path}: line without a supported source"));
             return None;
         };
-        let (dst, branches) = self.branches(l, path);
+        let start = output_port_point(sys, src);
+        let has_points = std::iter::once(l)
+            .chain(l.children_named("Branch"))
+            .any(|e| p_map(e).contains_key("Points"));
+        if start.is_none() && has_points {
+            self.unplaced_lines += 1;
+        }
+        let points = self.points(l, path, start);
+        let (dst, branches) = self.branches(l, path, start, &points, sys);
         self.max_line += 1;
         Some(Line {
             id: LineId(self.max_line),
             src,
-            points: vec![],
+            points,
             dst,
             branches,
             // A branch without a Name is still a branch; keep the label empty.
@@ -1024,6 +1155,7 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
         sid_occurrences: BTreeMap::new(),
         physical: 0,
         orientation_approximated: 0,
+        unplaced_lines: 0,
     };
     if assigned.renumbered > 0 {
         r.report.info.push(format!(
@@ -1402,6 +1534,7 @@ fn branch_el(
     dst: Option<PortRef>,
     brs: &[Branch],
     sid_map: Option<&BTreeMap<BlockId, String>>,
+    branch_start: Option<Point>,
 ) -> Vec<XmlElement> {
     let mut v = vec![];
     if let Some(d) = dst {
@@ -1412,7 +1545,11 @@ fn branch_el(
     }
     for b in brs {
         let mut e = XmlElement::new("Branch");
-        for c in branch_el(b.dst, &b.branches, sid_map) {
+        if let (Some(start), false) = (branch_start, b.points.is_empty()) {
+            e.push(p_el("Points", &points_text(start, &b.points)));
+        }
+        let next = b.points.last().copied().or(branch_start);
+        for c in branch_el(b.dst, &b.branches, sid_map, next) {
             e.push(c);
         }
         v.push(e);
@@ -1529,7 +1666,12 @@ fn system_el(
             "Src",
             &format!("{}#out:{}", sid_text(l.src.block, sid_map), l.src.port),
         ));
-        for c in branch_el(l.dst, &l.branches, sid_map) {
+        let start = output_port_point(sys, l.src);
+        if let (Some(start), false) = (start, l.points.is_empty()) {
+            e.push(p_el("Points", &points_text(start, &l.points)));
+        }
+        let branch_start = l.points.last().copied().or(start);
+        for c in branch_el(l.dst, &l.branches, sid_map, branch_start) {
             e.push(c);
         }
         s.push(e);
