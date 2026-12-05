@@ -5,7 +5,7 @@ use crate::canvas::view::{Modifiers, ScreenPos};
 use crate::canvas::widget::CanvasWidget;
 use crate::dialogs::model_settings::SettingsDialogState;
 use crate::panels;
-use crate::scope::{scope_series, show_scope_window, ScopeAction, ScopeInfo, ScopeView};
+use crate::scope::{show_scope_window, ScopeAction, ScopeInfo, ScopeView};
 use crate::state::{AppState, PendingAction, SaveResult};
 use crate::theme;
 use crate::toolstrip::{StripAction, StripInfo, Toolstrip};
@@ -734,22 +734,18 @@ impl eframe::App for SimpylinkApp {
                 .as_ref()
                 .and_then(|r| r.time.last().copied()),
             stale: self.state.results_are_stale(),
+            data_generation: self.state.results_generation,
         };
         self.scope_views
             .retain(|k, _| self.state.open_scopes.contains(k));
         for sid in scopes {
             let name = find_name(&self.state.doc.model.root, sid)
                 .unwrap_or_else(|| format!("Scope {sid}"));
-            let series = self
-                .state
-                .results
-                .as_ref()
-                .map(|r| scope_series(r, sid))
-                .unwrap_or_default();
+            let series = self.state.scope_series_cached(sid);
             let mut open = true;
             let view = self.scope_views.entry(sid).or_default();
             let actions =
-                show_scope_window(&ctx, sid, &name, &series, &mut open, reset, view, &info);
+                show_scope_window(&ctx, sid, &name, series, &mut open, reset, view, &info);
             for a in actions {
                 match a {
                     ScopeAction::Parameters => self.state.open_parameters(sid),

@@ -82,6 +82,11 @@ pub struct AppState {
     pub sim: SimSession,
     pub diagnostics: Vec<Diagnostic>,
     pub results: Option<SimResults>,
+    /// Series of each open Scope extracted from `results`, built on first use and
+    /// cleared whenever `results` changes (#214).
+    scope_cache: std::collections::BTreeMap<BlockId, Vec<crate::scope::ScopeSeries>>,
+    /// Incremented whenever `results` changes; keys the Scope decimation caches.
+    pub results_generation: u64,
     /// `revision` at the moment the run that produced `results` was started.
     pub results_revision: Option<u64>,
     pub run_log: Vec<String>,
@@ -137,6 +142,8 @@ impl AppState {
             sim: SimSession::new(),
             diagnostics: vec![],
             results: None,
+            scope_cache: Default::default(),
+            results_generation: 0,
             results_revision: None,
             run_log: vec![],
             open_scopes: BTreeSet::new(),
@@ -463,7 +470,7 @@ impl AppState {
         let viewport = self.canvas.viewport;
         self.canvas = CanvasController::new();
         self.canvas.viewport = viewport;
-        self.results = None;
+        self.set_results(None);
         self.results_revision = None;
         self.run_started_revision = None;
         self.diagnostics.clear();
@@ -556,6 +563,23 @@ impl AppState {
             p.display()
         );
         Ok(())
+    }
+
+    /// Replaces the simulation results and drops everything derived from them.
+    pub fn set_results(&mut self, results: Option<SimResults>) {
+        self.results = results;
+        self.scope_cache.clear();
+        self.results_generation = self.results_generation.wrapping_add(1);
+    }
+
+    /// All points of Scope `sid` from the current results; computed once per result set.
+    pub fn scope_series_cached(&mut self, sid: BlockId) -> &[crate::scope::ScopeSeries] {
+        let Some(results) = self.results.as_ref() else {
+            return &[];
+        };
+        self.scope_cache
+            .entry(sid)
+            .or_insert_with(|| crate::scope::scope_series(results, sid))
     }
 
     /// Text of the unsaved-changes dialog for the pending action; None when no dialog is open.
@@ -681,7 +705,7 @@ impl AppState {
                     self.show_bottom = true;
                 }
                 if results.is_some() {
-                    self.results = results;
+                    self.set_results(results);
                     self.results_revision = self.run_started_revision;
                     self.scope_reset = true;
                     if self.open_scopes.is_empty() {

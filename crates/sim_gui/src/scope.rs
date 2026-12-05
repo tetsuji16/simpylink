@@ -40,6 +40,116 @@ pub fn scope_series(results: &SimResults, sid: BlockId) -> Vec<ScopeSeries> {
         .collect()
 }
 
+/// Reduces `points` (sorted by x) to at most `2 * buckets` points.
+/// The x range is split into `buckets` equal parts; each part keeps its minimum and
+/// its maximum point, in x order. Returns the input unchanged when it is short enough.
+pub fn decimate_min_max(points: &[[f64; 2]], buckets: usize) -> Vec<[f64; 2]> {
+    if buckets == 0 {
+        return vec![];
+    }
+    if points.len() <= 2 * buckets {
+        return points.to_vec();
+    }
+    let (Some(first), Some(last)) = (points.first(), points.last()) else {
+        return vec![];
+    };
+    let (x0, x1) = (first[0], last[0]);
+    let span = x1 - x0;
+    if span.is_nan() || span <= 0.0 {
+        // All samples at one x: keep the extremes.
+        let lo = points
+            .iter()
+            .copied()
+            .fold(*first, |a, p| if p[1] < a[1] { p } else { a });
+        let hi = points
+            .iter()
+            .copied()
+            .fold(*first, |a, p| if p[1] > a[1] { p } else { a });
+        return if lo == hi { vec![lo] } else { vec![lo, hi] };
+    }
+    let mut out = Vec::with_capacity(2 * buckets);
+    let bucket_of = |x: f64| -> usize {
+        let k = ((x - x0) / span * buckets as f64).floor();
+        if k.is_nan() || k < 0.0 {
+            0
+        } else {
+            (k as usize).min(buckets - 1)
+        }
+    };
+    let mut i = 0;
+    while i < points.len() {
+        let k = bucket_of(points[i][0]);
+        let (mut lo, mut hi) = ((i, points[i]), (i, points[i]));
+        let mut j = i + 1;
+        while j < points.len() && bucket_of(points[j][0]) == k {
+            let p = points[j];
+            if p[1] < lo.1[1] {
+                lo = (j, p);
+            }
+            if p[1] > hi.1[1] {
+                hi = (j, p);
+            }
+            j += 1;
+        }
+        if lo.0 == hi.0 {
+            out.push(lo.1);
+        } else if lo.0 < hi.0 {
+            out.push(lo.1);
+            out.push(hi.1);
+        } else {
+            out.push(hi.1);
+            out.push(lo.1);
+        }
+        i = j;
+    }
+    out
+}
+
+/// The points of `points` (sorted by x) inside `[x0, x1]`, plus one neighbour on
+/// each side so the line reaches the edges of the plot.
+pub fn visible_points(points: &[[f64; 2]], x0: f64, x1: f64) -> &[[f64; 2]] {
+    let start = points.partition_point(|p| p[0] < x0).saturating_sub(1);
+    let end = (points.partition_point(|p| p[0] <= x1) + 1).min(points.len());
+    points.get(start..end).unwrap_or(&[])
+}
+
+/// Decimated copies of a Scope's series for one view (#214). Recomputed only when
+/// the data, the visible x range or the plot width changes.
+#[derive(Debug, Clone, Default)]
+pub struct DecimationCache {
+    key: Option<(u64, u64, u64, usize)>,
+    lines: Vec<Vec<[f64; 2]>>,
+    computations: u64,
+}
+
+impl DecimationCache {
+    /// Points to draw for each series of `series` in the x range `[x0, x1]` on a
+    /// plot `width_px` pixels wide. `data_generation` changes whenever the data does.
+    pub fn lines(
+        &mut self,
+        data_generation: u64,
+        series: &[ScopeSeries],
+        x0: f64,
+        x1: f64,
+        width_px: usize,
+    ) -> &[Vec<[f64; 2]>] {
+        let key = (data_generation, x0.to_bits(), x1.to_bits(), width_px);
+        if self.key != Some(key) || self.lines.len() != series.len() {
+            self.lines = series
+                .iter()
+                .map(|s| decimate_min_max(visible_points(&s.points, x0, x1), width_px.max(1)))
+                .collect();
+            self.key = Some(key);
+            self.computations += 1;
+        }
+        &self.lines
+    }
+    /// Number of times the decimated lines were computed (for tests).
+    pub fn computations(&self) -> u64 {
+        self.computations
+    }
+}
+
 /// (xmin, xmax, ymin, ymax) with 5 % y margin.
 pub fn autoscale_bounds(series: &[ScopeSeries]) -> Option<(f64, f64, f64, f64)> {
     let pts: Vec<[f64; 2]> = series
@@ -166,6 +276,8 @@ pub struct ScopeInfo {
     pub sim_time: Option<f64>,
     /// True when the model was edited after the run that produced the results.
     pub stale: bool,
+    /// Changes whenever the results change; keys the decimation cache (#214).
+    pub data_generation: u64,
 }
 
 /// Per-window view state.
@@ -177,6 +289,7 @@ pub struct ScopeView {
     pending: Option<[f64; 4]>,
     press: Option<Pos2>,
     autoscale: bool,
+    decimation: DecimationCache,
 }
 
 /// New bounds (x0, x1, y0, y1) after a zoom gesture from `a` to `b` in plot
@@ -425,6 +538,7 @@ fn axes(
     series: &[ScopeSeries],
     view: &mut ScopeView,
     reset: bool,
+    data_generation: u64,
 ) {
     // Dark plot style for this scope only.
     let v = ui.visuals_mut();
@@ -440,6 +554,7 @@ fn axes(
     }
     let pan = view.mode == ScopeMode::Pan;
     let pending = view.pending.take();
+    let decimation = &mut view.decimation;
     let resp = egui_plot::Plot::new(("scope_plot", sid.0))
         .show_background(true)
         .grid_color(GRID)
@@ -459,14 +574,15 @@ fn axes(
             if let Some([x0, x1, y0, y1]) = pending {
                 p.set_plot_bounds(egui_plot::PlotBounds::from_min_max([x0, y0], [x1, y1]));
             }
-            for (i, s) in series.iter().enumerate() {
+            // Only the visible points, at most two per pixel column (#214).
+            let b = p.plot_bounds();
+            let width_px = p.transform().frame().width().max(1.0) as usize;
+            let lines = decimation.lines(data_generation, series, b.min()[0], b.max()[0], width_px);
+            for (i, (s, pts)) in series.iter().zip(lines).enumerate() {
                 p.line(
-                    egui_plot::Line::new(
-                        s.label.clone(),
-                        egui_plot::PlotPoints::from(s.points.clone()),
-                    )
-                    .color(signal_color(i))
-                    .width(1.5),
+                    egui_plot::Line::new(s.label.clone(), egui_plot::PlotPoints::from(pts.clone()))
+                        .color(signal_color(i))
+                        .width(1.5),
                 );
             }
         });
@@ -592,7 +708,7 @@ pub fn show_scope_window(
                         AXES_FG,
                     );
                 } else {
-                    axes(ui, sid, series, view, reset_view);
+                    axes(ui, sid, series, view, reset_view, info.data_generation);
                 }
             });
         actions

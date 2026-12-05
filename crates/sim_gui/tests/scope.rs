@@ -103,3 +103,89 @@ fn autoscale_without_points_is_none() {
     }];
     assert_eq!(autoscale_bounds(&empty), None);
 }
+
+// ---- #214: decimation and caching
+
+use sim_gui::scope::{decimate_min_max, visible_points, DecimationCache};
+
+fn wave(n: usize) -> Vec<[f64; 2]> {
+    (0..n)
+        .map(|i| {
+            let x = i as f64 / n as f64;
+            [x, (x * 37.0).sin() + if i == n / 3 { 5.0 } else { 0.0 }]
+        })
+        .collect()
+}
+
+#[test]
+fn decimate_edge_cases() {
+    let pts = wave(10);
+    assert!(decimate_min_max(&pts, 0).is_empty());
+    assert_eq!(decimate_min_max(&pts, 5), pts);
+    assert_eq!(decimate_min_max(&pts, 100), pts);
+}
+
+#[test]
+fn decimate_keeps_bucket_extremes_and_order() {
+    let pts = wave(100_000);
+    let buckets = 300;
+    let d = decimate_min_max(&pts, buckets);
+    assert!(d.len() <= 2 * buckets, "{}", d.len());
+    assert!(d.windows(2).all(|w| w[0][0] <= w[1][0]), "x order");
+    // The peak survives, and global min/max are unchanged.
+    let max = |v: &[[f64; 2]]| v.iter().map(|p| p[1]).fold(f64::MIN, f64::max);
+    let min = |v: &[[f64; 2]]| v.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
+    assert_eq!(max(&d), max(&pts));
+    assert_eq!(min(&d), min(&pts));
+    // Per bucket: same extremes as the original data.
+    let (x0, x1) = (pts[0][0], pts[pts.len() - 1][0]);
+    let bucket =
+        |x: f64| (((x - x0) / (x1 - x0) * buckets as f64).floor() as usize).min(buckets - 1);
+    for k in [0, 17, 150, buckets - 1] {
+        let orig: Vec<_> = pts.iter().copied().filter(|p| bucket(p[0]) == k).collect();
+        let dec: Vec<_> = d.iter().copied().filter(|p| bucket(p[0]) == k).collect();
+        assert_eq!(max(&dec), max(&orig), "bucket {k}");
+        assert_eq!(min(&dec), min(&orig), "bucket {k}");
+    }
+}
+
+#[test]
+fn visible_points_include_one_neighbour() {
+    let pts: Vec<[f64; 2]> = (0..10).map(|i| [i as f64, 0.0]).collect();
+    let v = visible_points(&pts, 2.5, 5.5);
+    assert_eq!(v.first().unwrap()[0], 2.0);
+    assert_eq!(v.last().unwrap()[0], 6.0);
+    assert!(visible_points(&[], 0.0, 1.0).is_empty());
+}
+
+#[test]
+fn decimation_cache_recomputes_only_on_change() {
+    let series = vec![ScopeSeries {
+        label: "s".into(),
+        points: wave(10_000),
+    }];
+    let mut c = DecimationCache::default();
+    c.lines(1, &series, 0.0, 1.0, 200);
+    c.lines(1, &series, 0.0, 1.0, 200);
+    assert_eq!(c.computations(), 1);
+    c.lines(1, &series, 0.0, 0.5, 200);
+    assert_eq!(c.computations(), 2);
+    c.lines(1, &series, 0.0, 0.5, 300);
+    assert_eq!(c.computations(), 3);
+    c.lines(2, &series, 0.0, 0.5, 300);
+    assert_eq!(c.computations(), 4);
+}
+
+#[test]
+fn app_state_scope_cache_is_cleared_with_new_results() {
+    let mut st = sim_gui::state::AppState::new();
+    assert!(st.scope_series_cached(BlockId(3)).is_empty());
+    let g0 = st.results_generation;
+    st.set_results(Some(results(vec![0.0, 1.0], "Scope", 3, 1, vec![1.0, 2.0])));
+    assert_eq!(st.scope_series_cached(BlockId(3))[0].points.len(), 2);
+    st.set_results(Some(results(vec![0.0], "Scope", 3, 1, vec![1.0])));
+    assert_eq!(st.scope_series_cached(BlockId(3))[0].points.len(), 1);
+    assert!(st.results_generation > g0);
+    st.set_results(None);
+    assert!(st.scope_series_cached(BlockId(3)).is_empty());
+}
