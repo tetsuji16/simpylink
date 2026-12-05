@@ -153,9 +153,13 @@ fn fraction(painter: &egui::Painter, r: Rect, num: &str, den: &str, size: f32, s
 /// Outline shape of a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockShape {
+    /// Plain rectangle.
     Rect,
+    /// Triangle pointing toward the output (Gain).
     Triangle,
+    /// Rectangle with rounded corners (ports).
     Rounded,
+    /// Circle (Sum).
     Circle,
 }
 

@@ -11,22 +11,34 @@ use std::collections::BTreeMap;
 /// One editable field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParamField {
+    /// Parameter name.
     pub name: String,
+    /// Label shown next to the field.
     pub label: String,
+    /// Current text.
     pub value: String,
+    /// Text when the dialog was opened or last applied.
     pub original: String,
+    /// How the text is validated.
     pub kind: ParamKind,
+    /// Validation message; `None` when the text is valid.
     pub error: Option<String>,
 }
 
 /// Dialog state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParamDialogState {
+    /// System that contains the block.
     pub path: SystemPath,
+    /// The block being edited.
     pub block: BlockId,
+    /// Window title.
     pub title: String,
+    /// Block type, shown in the header.
     pub block_type: String,
+    /// Block description, shown in the header.
     pub description: String,
+    /// One field per parameter, in dialog order.
     pub fields: Vec<ParamField>,
     /// Model variables used to validate expressions (empty if they do not evaluate).
     pub workspace: Workspace,

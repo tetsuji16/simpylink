@@ -27,8 +27,11 @@ const BLACK: Color32 = Color32::BLACK;
 
 /// The canvas widget for one frame.
 pub struct CanvasWidget<'a> {
+    /// The model being edited.
     pub model: &'a Model,
+    /// System shown on the canvas.
     pub path: &'a SystemPath,
+    /// Interaction state (view, selection, gestures).
     pub controller: &'a mut CanvasController,
     /// Last pointer position over the canvas (canvas-local), updated every frame.
     pub hover_pos: &'a mut Option<ScreenPos>,

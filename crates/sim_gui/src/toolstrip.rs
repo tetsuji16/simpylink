@@ -17,10 +17,15 @@ const NOT_YET: &str = "Not available in Simpylink yet";
 /// Toolstrip tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StripTab {
+    /// SIMULATION tab.
     Simulation,
+    /// DEBUG tab.
     Debug,
+    /// MODELING tab.
     Modeling,
+    /// FORMAT tab.
     Format,
+    /// APPS tab.
     Apps,
 }
 
@@ -48,42 +53,73 @@ impl StripTab {
 /// Commands issued by the toolstrip.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StripAction {
+    /// New model.
     New,
+    /// Open a model file.
     Open,
+    /// Save the model.
     Save,
+    /// Save the model under a new name.
     SaveAs,
+    /// Show or hide the Library Browser.
     LibraryBrowser,
+    /// Open the Model Settings dialog.
     ModelSettings,
     /// MODELING tab: open the Model Variables dialog (#157).
     ModelVariables,
+    /// Start a simulation run.
     Run,
+    /// Stop the running simulation.
     Stop,
+    /// Set the stop time to the entered text (seconds).
     SetStopTime(String),
+    /// Open the results viewer.
     DataInspector,
+    /// Compile the model and show diagnostics without running.
     UpdateModel,
+    /// Show or hide the diagnostics panel.
     Diagnostics,
+    /// Group the selected blocks into a subsystem.
     CreateSubsystem,
+    /// Undo the last edit.
     Undo,
+    /// Redo the last undone edit.
     Redo,
+    /// Cut the selection.
     Cut,
+    /// Copy the selection.
     Copy,
+    /// Paste at the last pointer position.
     Paste,
+    /// Delete the selection.
     Delete,
+    /// Select all blocks and lines.
     SelectAll,
+    /// Zoom the canvas in.
     ZoomIn,
+    /// Zoom the canvas out.
     ZoomOut,
+    /// Set the canvas zoom to 100%.
     Zoom100,
+    /// Fit the whole system in the canvas.
     FitView,
+    /// Show the generated Python code.
     PythonCode,
+    /// Save the generated Python code to a file.
     ExportPython,
+    /// Export the model as an SLX file.
     ExportSlx,
+    /// Quit the application.
     Quit,
     /// Scope window: Settings… (block parameters).
     ScopeSettings,
     /// Scope window: zoom/pan mode buttons.
     ScopeZoomIn,
+    /// Scope window: zoom the time axis.
     ScopeZoomX,
+    /// Scope window: zoom the value axis.
     ScopeZoomY,
+    /// Scope window: pan.
     ScopePan,
     /// Scope window: Scale X & Y axes limits to the data.
     ScopeAutoscale,
@@ -94,20 +130,30 @@ pub enum StripAction {
 /// Read-only information the toolstrip needs to enable/label buttons.
 #[derive(Debug, Clone, Default)]
 pub struct StripInfo {
+    /// True while a simulation is running.
     pub running: bool,
+    /// True when there is something to undo.
     pub can_undo: bool,
+    /// True when there is something to redo.
     pub can_redo: bool,
+    /// Model stop time in seconds.
     pub stop_time: f64,
+    /// Model revision; the stop-time field reloads when it changes.
     pub revision: u64,
+    /// True when the Library Browser is shown.
     pub show_library: bool,
+    /// True when the diagnostics panel is shown.
     pub show_diagnostics: bool,
+    /// True when simulation results exist.
     pub has_results: bool,
+    /// True when blocks or lines are selected.
     pub has_selection: bool,
 }
 
 /// Persistent toolstrip state (selected tab, stop-time text being edited).
 #[derive(Debug, Clone)]
 pub struct Toolstrip {
+    /// Selected tab.
     pub tab: StripTab,
     stop_text: String,
     stop_rev: u64,

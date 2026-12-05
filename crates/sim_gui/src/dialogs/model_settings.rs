@@ -8,17 +8,25 @@ use std::collections::BTreeMap;
 /// Dialog state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsDialogState {
+    /// Start time text.
     pub start: String,
+    /// Stop time text.
     pub stop: String,
+    /// Selected solver.
     pub solver: SolverKind,
+    /// Relative tolerance text.
     pub rel_tol: String,
+    /// Absolute tolerance text.
     pub abs_tol: String,
+    /// Max step text; `auto` or empty for automatic.
     pub max_step: String,
+    /// Output step text.
     pub output_step: String,
     /// Fixed step size for fixed-step solvers; empty = auto (#160).
     pub fixed_step: String,
     /// Zero-crossing detection for variable-step solvers (#165).
     pub zero_crossing: bool,
+    /// Validation messages by field name.
     pub errors: BTreeMap<&'static str, String>,
     original: SimConfig,
 }

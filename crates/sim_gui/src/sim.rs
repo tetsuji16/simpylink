@@ -8,50 +8,74 @@ use std::time::{Duration, Instant};
 
 /// Run phase.
 pub enum SimPhase {
+    /// No run yet.
     Idle,
+    /// A run is in progress.
     Running {
+        /// Handle to the running process.
         handle: RunHandle,
+        /// Directory with the script and result files.
         out_dir: PathBuf,
+        /// When the run started.
         started: Instant,
     },
+    /// The last run has ended.
     Finished(SimSummary),
 }
 
 /// Result summary.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimSummary {
+    /// How the run ended.
     pub status: RunStatus,
+    /// Wall-clock duration of the run.
     pub elapsed: Duration,
+    /// Error message, if the run failed.
     pub error: Option<String>,
+    /// Number of logged time samples.
     pub samples: usize,
 }
 
 /// Why a run could not start.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StartError {
+    /// The model has compile errors.
     Compile(Vec<Diagnostic>),
+    /// No usable Python environment.
     Python(String),
+    /// The script or output directory could not be written.
     Io(String),
+    /// Another run is still in progress.
     AlreadyRunning,
 }
 
 /// Poll result.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SimUpdate {
+    /// Nothing new.
     None,
+    /// New output lines from the running script.
     Log(Vec<String>),
+    /// The run has ended.
     Done {
+        /// Results, when the run succeeded and they could be read.
         results: Option<SimResults>,
+        /// How the run ended.
         summary: SimSummary,
+        /// Remaining output lines.
         log: Vec<String>,
     },
 }
 
 /// Simulation session.
 pub struct SimSession {
+    /// Current phase.
     pub phase: SimPhase,
+    /// Detected Python interpreter; `None` until checked or when none was found.
     pub python: Option<PythonEnv>,
+    /// Interpreter and timeout settings.
     pub runner_config: RunnerConfig,
+    /// Script of the last run, for "Open generated script".
     pub last_script: Option<PathBuf>,
     counter: u32,
     /// Run directories this session created, oldest first (#215).
