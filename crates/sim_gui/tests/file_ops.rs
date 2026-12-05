@@ -100,7 +100,7 @@ fn open_invalid_json_reports_parse_error() {
     std::fs::write(&bad, "{").unwrap();
     let mut st = opened();
     let err = st.open_path(&bad).unwrap_err();
-    assert!(err.contains("JSON parse error"), "error was {err:?}");
+    assert!(err.contains("invalid JSON"), "error was {err:?}");
 }
 
 #[test]

@@ -381,8 +381,15 @@ impl AppState {
             return;
         }
         let p = copy_selection(self.current_system(), &self.canvas.selection.blocks);
-        self.pending_system_copy = Some(payload_to_text(&p));
-        self.status = format!("Copied {} block(s)", p.blocks.len());
+        match payload_to_text(&p) {
+            Ok(text) => {
+                self.pending_system_copy = Some(text);
+                self.status = format!("Copied {} block(s)", p.blocks.len());
+            }
+            Err(e) => {
+                self.status = format!("Copied {} block(s); system clipboard: {e}", p.blocks.len())
+            }
+        }
         self.clipboard = Some(p);
     }
 

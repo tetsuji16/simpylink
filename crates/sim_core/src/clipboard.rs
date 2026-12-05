@@ -195,8 +195,8 @@ pub fn paste_payload(
 }
 
 /// JSON text for the system clipboard.
-pub fn payload_to_text(p: &ClipboardPayload) -> String {
-    serde_json::to_string(p).unwrap_or_default()
+pub fn payload_to_text(p: &ClipboardPayload) -> Result<String, String> {
+    serde_json::to_string(p).map_err(|e| format!("cannot serialize clipboard contents: {e}"))
 }
 
 /// Parses clipboard text; None if it is not a simpylink payload.

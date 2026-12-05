@@ -167,11 +167,11 @@ fn lex(src: &str) -> Result<Vec<Token>, ExprError> {
                 && (b[i + 1] == b'*' || b[i + 1] == b'/' || b[i + 1] == b'^')
             {
                 i += 2;
-                match b[start + 1] {
-                    b'*' => Tok::DotStar,
-                    b'/' => Tok::DotSlash,
-                    b'^' => Tok::DotCaret,
-                    _ => unreachable!(),
+                match b.get(start + 1) {
+                    Some(b'*') => Tok::DotStar,
+                    Some(b'/') => Tok::DotSlash,
+                    Some(b'^') => Tok::DotCaret,
+                    _ => return err("unexpected character '.'", start),
                 }
             } else {
                 i += 1;
@@ -517,7 +517,7 @@ fn eval_function(name: &str, args: &[f64], pos: usize) -> Result<Value, ExprErro
             "ceil" => x.ceil(),
             "round" => x.round(),
             "fix" => x.trunc(),
-            _ => unreachable!(),
+            _ => return err(format!("unknown function '{name}'"), pos),
         };
         Ok(Value::Scalar(res))
     } else if TWO_ARG_FUNCS.contains(&name) {
@@ -545,7 +545,7 @@ fn eval_function(name: &str, args: &[f64], pos: usize) -> Result<Value, ExprErro
             "max" => a.max(b),
             "hypot" => a.hypot(b),
             "power" => a.powf(b),
-            _ => unreachable!(),
+            _ => return err(format!("unknown function '{name}'"), pos),
         };
         Ok(Value::Scalar(res))
     } else {

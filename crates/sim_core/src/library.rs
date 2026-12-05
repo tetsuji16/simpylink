@@ -280,7 +280,9 @@ fn logic_ports(p: &BTreeMap<String, String>) -> Result<PortCounts, String> {
 
 /// Output widths of a Demux: a scalar `Outputs` gives that many equal parts.
 pub fn demux_widths(outputs: &str) -> Result<Vec<usize>, String> {
-    let bad = || "Outputs must be a positive integer or a vector of positive integers".to_string();
+    let bad = || {
+        "parameter Outputs must be a positive integer or a vector of positive integers".to_string()
+    };
     let v = parse_value(outputs).map_err(|_| bad())?;
     let widths: Vec<usize> = match (v.as_scalar(), v.as_vector()) {
         (Some(p), _) => {
@@ -316,10 +318,10 @@ fn demux_ports(p: &BTreeMap<String, String>) -> Result<PortCounts, String> {
             Some(n) => n,
             None => widths.len() as f64,
         },
-        Err(_) => return Err("Outputs must be a positive integer or a vector".into()),
+        Err(_) => return Err("parameter Outputs must be a positive integer or a vector".into()),
     };
     if outputs > f64::from(MAX_PORTS) {
-        return Err(format!("Outputs must be at most {MAX_PORTS}"));
+        return Err(format!("parameter Outputs must be at most {MAX_PORTS}"));
     }
     let outputs = outputs as u32;
     Ok(PortCounts { inputs: 1, outputs })
@@ -1205,7 +1207,7 @@ mod tests {
         for raw in ["257", "1e9"] {
             assert_eq!(
                 pc(blk("Demux", &[("Outputs", raw)])),
-                Err("Outputs must be at most 256".into())
+                Err("parameter Outputs must be at most 256".into())
             );
         }
     }

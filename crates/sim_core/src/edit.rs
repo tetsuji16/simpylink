@@ -237,9 +237,45 @@ fn check_line_endpoints(
     check_inputs_free(sys, line, ignore)
 }
 
+/// Raises the next-id counters past every id in the model. [`ensure_id_space`] has
+/// rejected ids equal to `u32::MAX` beforehand, so the additions cannot overflow.
 fn bump_ids(m: &mut Model) {
-    m.next_sid = m.next_sid.max(m.max_sid() + 1);
-    m.next_line_id = m.next_line_id.max(m.max_line_id() + 1);
+    m.next_sid = m.next_sid.max(m.max_sid().saturating_add(1));
+    m.next_line_id = m.next_line_id.max(m.max_line_id().saturating_add(1));
+}
+
+/// Rejects a command that would insert a block or line whose id leaves no room for
+/// the next-id counter (`id == u32::MAX`). Checked before the model is touched.
+fn ensure_id_space(cmd: &Command) -> Result<(), EditError> {
+    fn line_ok(l: &Line) -> bool {
+        l.id.0 != u32::MAX
+    }
+    fn system_ok(s: &System) -> bool {
+        s.blocks.iter().all(block_ok) && s.lines.iter().all(line_ok)
+    }
+    fn block_ok(b: &Block) -> bool {
+        b.sid.0 != u32::MAX && b.system.as_ref().is_none_or(system_ok)
+    }
+    let ok = match cmd {
+        Command::AddBlock { block, .. } => block_ok(block),
+        Command::RestoreItems {
+            blocks,
+            lines,
+            modified_lines,
+            ..
+        } => {
+            blocks.iter().all(block_ok)
+                && lines.iter().all(line_ok)
+                && modified_lines.iter().all(line_ok)
+        }
+        Command::AddLine { line, .. } | Command::ReplaceLine { line, .. } => line_ok(line),
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(EditError::IdSpaceExhausted)
+    }
 }
 
 fn translate_line(l: &mut Line, dx: f64, dy: f64) {
@@ -261,6 +297,7 @@ fn translate_line(l: &mut Line, dx: f64, dy: f64) {
 
 /// Applies a command and returns its inverse.
 pub fn apply(model: &mut Model, cmd: Command) -> Result<Command, EditError> {
+    ensure_id_space(&cmd)?;
     match cmd {
         Command::AddBlock { path, block } => {
             let sys = sys_mut(model, &path)?;

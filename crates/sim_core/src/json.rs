@@ -5,9 +5,9 @@ use std::path::Path;
 /// Errors while reading or writing model files.
 #[derive(Debug, thiserror::Error)]
 pub enum ModelIoError {
-    #[error("I/O error: {0}")]
+    #[error("cannot read or write model file: {0}")]
     Io(#[from] std::io::Error),
-    #[error("JSON parse error at line {line}, column {column}: {message}")]
+    #[error("invalid JSON at line {line}, column {column}: {message}")]
     Parse {
         line: usize,
         column: usize,
@@ -108,8 +108,22 @@ pub fn from_json_str(s: &str) -> Result<Model, ModelIoError> {
         message: e.to_string(),
     })?;
     sort_system(&mut m.root);
-    m.next_sid = m.next_sid.max(m.max_sid() + 1);
-    m.next_line_id = m.next_line_id.max(m.max_line_id() + 1);
+    let sid_after = m
+        .max_sid()
+        .checked_add(1)
+        .ok_or_else(|| ModelIoError::InvalidField {
+            field: "sid".into(),
+            message: format!("must be less than {}", u32::MAX),
+        })?;
+    let line_after = m
+        .max_line_id()
+        .checked_add(1)
+        .ok_or_else(|| ModelIoError::InvalidField {
+            field: "line id".into(),
+            message: format!("must be less than {}", u32::MAX),
+        })?;
+    m.next_sid = m.next_sid.max(sid_after);
+    m.next_line_id = m.next_line_id.max(line_after);
     Ok(m)
 }
 
