@@ -6,20 +6,32 @@ use std::path::Path;
 #[derive(Debug, thiserror::Error)]
 pub enum ModelIoError {
     #[error("cannot read or write model file: {0}")]
+    /// The file could not be read or written.
     Io(#[from] std::io::Error),
     #[error("invalid JSON at line {line}, column {column}: {message}")]
+    /// The text is not valid JSON.
     Parse {
+        /// Line of the error (1-based).
         line: usize,
+        /// Column of the error (1-based).
         column: usize,
+        /// Parser message.
         message: String,
     },
     #[error("not a simpylink model (format = {0:?})")]
+    /// The `format` field is not `simpylink-model`.
     WrongFormat(String),
     #[error("unsupported format_version {0} (supported: 1, 2)")]
+    /// The `format_version` is not supported.
     UnsupportedVersion(u32),
     /// A field of the JSON document is present but not usable (#198).
     #[error("{field}: {message}")]
-    InvalidField { field: String, message: String },
+    InvalidField {
+        /// Name of the field, e.g. `format_version`.
+        field: String,
+        /// What is wrong with it.
+        message: String,
+    },
 }
 
 /// Message for a `format_version` that is not an integer in the supported range.

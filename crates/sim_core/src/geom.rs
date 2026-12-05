@@ -4,7 +4,9 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// A point in model coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub struct Point {
+    /// Horizontal coordinate (grows to the right).
     pub x: f64,
+    /// Vertical coordinate (grows downward).
     pub y: f64,
 }
 
@@ -22,9 +24,13 @@ impl Point {
 /// Simulink Position = [left, top, right, bottom]. Serialized as a JSON array.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
+    /// Left edge.
     pub left: f64,
+    /// Top edge.
     pub top: f64,
+    /// Right edge.
     pub right: f64,
+    /// Bottom edge.
     pub bottom: f64,
 }
 

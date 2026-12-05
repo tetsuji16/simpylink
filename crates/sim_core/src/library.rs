@@ -9,13 +9,20 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How a parameter string is validated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParamKind {
+    /// A numeric expression.
     Expr {
+        /// Expected shape of the value.
         shape: Shape,
     },
+    /// A sample time: `-1`, `0`, `inf`, `Ts` or `[Ts offset]`.
     SampleTime,
+    /// Sum signs such as `+-` or `|+-`.
     SumSigns,
+    /// Product operators such as `*/`, or a number of inputs.
     ProductOps,
+    /// One of the listed strings.
     Enum(&'static [&'static str]),
+    /// An integer of at least 1.
     PositiveInt,
     /// An arbitrary text value.
     Text,
@@ -24,24 +31,33 @@ pub enum ParamKind {
 /// Expected value shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shape {
+    /// A single number.
     Scalar,
+    /// A scalar or a vector.
     Vector,
+    /// A scalar, vector or matrix.
     Matrix,
 }
 
 /// One parameter definition.
 #[derive(Debug, Clone, Copy)]
 pub struct ParamSpec {
+    /// Simulink parameter name, e.g. `Gain`.
     pub name: &'static str,
+    /// Label shown in the parameter dialog.
     pub label: &'static str,
+    /// Value given to new blocks.
     pub default: &'static str,
+    /// How the value is validated.
     pub kind: ParamKind,
 }
 
 /// Number of input and output ports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortCounts {
+    /// Number of input ports.
     pub inputs: u32,
+    /// Number of output ports.
     pub outputs: u32,
 }
 
@@ -55,13 +71,21 @@ pub type PortsFn = fn(&BTreeMap<String, String>) -> Result<PortCounts, String>;
 
 /// One block type.
 pub struct BlockSpec {
+    /// Simulink BlockType, e.g. `Gain`.
     pub block_type: &'static str,
+    /// Name shown in the Library Browser.
     pub display_name: &'static str,
+    /// Library Browser group, e.g. `Math Operations`.
     pub library: &'static str,
+    /// Width and height of a new block in model units.
     pub default_size: (f64, f64),
+    /// Parameters, in dialog order.
     pub params: &'static [ParamSpec],
+    /// Computes the port counts from the parameters.
     pub ports: PortsFn,
+    /// Base of new block names (`Gain`, `Gain1`, …).
     pub base_name: &'static str,
+    /// One-line description for the Library Browser.
     pub description: &'static str,
 }
 
@@ -1193,10 +1217,19 @@ pub fn validate_param_in(kind: ParamKind, value: &str, ws: &Workspace) -> Result
 /// Parsed sample time parameter.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SampleTimeParam {
+    /// `-1`: inherited from the drivers.
     Inherited,
+    /// `0`: continuous.
     Continuous,
+    /// `inf`: constant.
     Constant,
-    Discrete { period: f64, offset: f64 },
+    /// `Ts` or `[Ts offset]`: discrete, in seconds.
+    Discrete {
+        /// Sample period in seconds, greater than 0.
+        period: f64,
+        /// Offset in seconds, in `[0, period)`.
+        offset: f64,
+    },
 }
 
 /// Parses "-1", "0", "inf", "Ts" or "[Ts, offset]" (no model variables).

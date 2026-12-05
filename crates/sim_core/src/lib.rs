@@ -1,5 +1,6 @@
 //! sim_core: model data, geometry, parameter expressions, block library,
 //! validation, editing commands and clipboard support.
+#![warn(missing_docs)]
 
 pub mod clipboard;
 pub mod diag;

@@ -59,7 +59,9 @@ pub fn out_dir(o: Orientation) -> (f64, f64) {
 /// All port positions of a block.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct BlockPorts {
+    /// Input port positions, by port number.
     pub inputs: Vec<Point>,
+    /// Output port positions, by port number.
     pub outputs: Vec<Point>,
 }
 

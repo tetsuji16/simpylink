@@ -7,16 +7,22 @@ use std::fmt;
 /// Severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Severity {
+    /// Prevents compilation and simulation.
     Error,
+    /// Simulation can run, but the result may not be what was intended.
     Warning,
+    /// Informational only.
     Info,
 }
 
 /// Where a diagnostic applies.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Location {
+    /// System that contains the item; the root path for model-wide diagnostics.
     pub path: SystemPath,
+    /// Block the diagnostic applies to, if any.
     pub block: Option<BlockId>,
+    /// Line the diagnostic applies to, if any.
     pub line: Option<LineId>,
 }
 
@@ -42,9 +48,13 @@ impl Location {
 /// One diagnostic message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Diagnostic {
+    /// How serious the diagnostic is.
     pub severity: Severity,
+    /// Stable code such as `E_INVALID_PARAM` (see `codes`).
     pub code: String,
+    /// English message, starting in lowercase.
     pub message: String,
+    /// Where the problem is.
     pub location: Location,
 }
 
@@ -103,26 +113,45 @@ pub fn has_errors(diags: &[Diagnostic]) -> bool {
 
 /// Diagnostic codes.
 pub mod codes {
+    /// Two blocks share a SID.
     pub const E_DUPLICATE_SID: &str = "E_DUPLICATE_SID";
+    /// Two lines share an id.
     pub const E_DUPLICATE_LINE_ID: &str = "E_DUPLICATE_LINE_ID";
+    /// Two blocks in one system share a name.
     pub const E_DUPLICATE_BLOCK_NAME: &str = "E_DUPLICATE_BLOCK_NAME";
+    /// The block type is not in the library.
     pub const E_UNKNOWN_BLOCK_TYPE: &str = "E_UNKNOWN_BLOCK_TYPE";
+    /// A block parameter is missing or malformed.
     pub const E_INVALID_PARAM: &str = "E_INVALID_PARAM";
+    /// A line starts at a block or port that does not exist.
     pub const E_LINE_SRC_MISSING: &str = "E_LINE_SRC_MISSING";
+    /// A line ends at a block or port that does not exist.
     pub const E_LINE_DST_MISSING: &str = "E_LINE_DST_MISSING";
+    /// A line refers to a port number the block does not have.
     pub const E_PORT_OUT_OF_RANGE: &str = "E_PORT_OUT_OF_RANGE";
+    /// An input port has more than one source.
     pub const E_INPUT_MULTIPLY_DRIVEN: &str = "E_INPUT_MULTIPLY_DRIVEN";
+    /// A simulation setting is invalid.
     pub const E_INVALID_CONFIG: &str = "E_INVALID_CONFIG";
     /// An internal inconsistency in the compiler or code generator (a bug, not a model error).
     pub const E_INTERNAL: &str = "E_INTERNAL";
+    /// An input port has no line; it reads 0.
     pub const W_UNCONNECTED_INPUT: &str = "W_UNCONNECTED_INPUT";
+    /// An output port has no line.
     pub const W_UNCONNECTED_OUTPUT: &str = "W_UNCONNECTED_OUTPUT";
+    /// A line or branch has no destination.
     pub const W_DANGLING_LINE: &str = "W_DANGLING_LINE";
+    /// A parameter expression cannot be evaluated.
     pub const E_PARAM_EVAL: &str = "E_PARAM_EVAL";
+    /// A parameter value is outside the allowed range.
     pub const E_PARAM_DOMAIN: &str = "E_PARAM_DOMAIN";
+    /// Direct-feedthrough blocks form a loop.
     pub const E_ALGEBRAIC_LOOP: &str = "E_ALGEBRAIC_LOOP";
+    /// Sample times cannot be resolved or combined.
     pub const E_SAMPLE_TIME: &str = "E_SAMPLE_TIME";
+    /// The block type cannot be simulated.
     pub const E_UNSUPPORTED_BLOCK: &str = "E_UNSUPPORTED_BLOCK";
+    /// A model feature cannot be simulated.
     pub const E_UNSUPPORTED_FEATURE: &str = "E_UNSUPPORTED_FEATURE";
     /// Duplicate local or global Goto tag.
     pub const E_DUPLICATE_GOTO_TAG: &str = "E_DUPLICATE_GOTO_TAG";

@@ -9,68 +9,116 @@ use std::collections::{BTreeMap, BTreeSet};
 /// A model edit. `apply` returns its inverse.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    /// Adds a block.
     AddBlock {
+        /// System to change.
         path: SystemPath,
+        /// The new block; its SID must be unused.
         block: Block,
     },
+    /// Deletes blocks and lines; lines attached to deleted blocks are cut back.
     DeleteItems {
+        /// System to change.
         path: SystemPath,
+        /// Blocks to delete.
         blocks: Vec<BlockId>,
+        /// Lines to delete.
         lines: Vec<LineId>,
     },
+    /// Inverse of `DeleteItems`: puts deleted items back.
     RestoreItems {
+        /// System to change.
         path: SystemPath,
+        /// Blocks to restore.
         blocks: Vec<Block>,
+        /// Lines to restore.
         lines: Vec<Line>,
+        /// Lines that were cut back, in their previous form.
         modified_lines: Vec<Line>,
     },
+    /// Moves blocks (and the bend points between them) by an offset.
     MoveBlocks {
+        /// System to change.
         path: SystemPath,
+        /// Blocks to move.
         blocks: Vec<BlockId>,
+        /// Horizontal offset in model units.
         dx: f64,
+        /// Vertical offset in model units.
         dy: f64,
     },
+    /// Sets a block's rectangle (resize).
     SetBlockPosition {
+        /// System to change.
         path: SystemPath,
+        /// Block to change.
         block: BlockId,
+        /// New rectangle in model units.
         position: Rect,
     },
+    /// Rotates or flips a block.
     SetOrientation {
+        /// System to change.
         path: SystemPath,
+        /// Block to change.
         block: BlockId,
+        /// New orientation.
         orientation: Orientation,
     },
+    /// Sets or removes block parameters.
     SetParams {
+        /// System to change.
         path: SystemPath,
+        /// Block to change.
         block: BlockId,
+        /// (name, value) pairs; a `None` value removes the parameter.
         params: Vec<(String, Option<String>)>,
     },
+    /// Renames a block.
     RenameBlock {
+        /// System to change.
         path: SystemPath,
+        /// Block to rename.
         block: BlockId,
+        /// New name; must be unique in the system.
         name: String,
     },
+    /// Adds a line.
     AddLine {
+        /// System to change.
         path: SystemPath,
+        /// The new line; its id must be unused.
         line: Line,
     },
+    /// Removes a line.
     RemoveLine {
+        /// System to change.
         path: SystemPath,
+        /// Line to remove.
         line: LineId,
     },
+    /// Replaces a line with the same id (route or branch edits).
     ReplaceLine {
+        /// System to change.
         path: SystemPath,
+        /// The new form of the line.
         line: Line,
     },
+    /// Replaces the simulation settings.
     SetConfig {
+        /// New settings.
         config: SimConfig,
     },
     /// Replaces all model variables; the inverse holds the previous map (#157).
     SetVariables {
+        /// New variables: name → expression text.
         variables: BTreeMap<String, String>,
     },
+    /// Several commands applied and undone as one step.
     Batch {
+        /// Name shown in the Undo menu.
         label: String,
+        /// Commands in application order.
         commands: Vec<Command>,
     },
 }
@@ -82,18 +130,25 @@ pub enum EditError {
     #[error("no free block or line id left")]
     IdSpaceExhausted,
     #[error("system not found")]
+    /// The system path does not exist.
     SystemNotFound,
     #[error("block {0:?} not found")]
+    /// The block does not exist.
     BlockNotFound(BlockId),
     #[error("line {0:?} not found")]
+    /// The line does not exist.
     LineNotFound(LineId),
     #[error("block {0:?} already exists")]
+    /// A block with this SID already exists.
     DuplicateBlock(BlockId),
     #[error("line {0:?} already exists")]
+    /// A line with this id already exists.
     DuplicateLine(LineId),
     #[error("block name {0:?} already used")]
+    /// Another block in the system has this name.
     DuplicateName(String),
     #[error("input port {0:?} is already connected")]
+    /// The input port already has a source.
     InputAlreadyConnected(PortRef),
     /// A line endpoint names a port the block does not have.
     #[error("port {0:?} does not exist")]

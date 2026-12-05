@@ -16,12 +16,19 @@ pub const MODEL_FORMAT_VERSION_MAX: u32 = 2;
 /// A complete model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {
+    /// Format name; always `simpylink-model`.
     pub format: String,
+    /// Format version (1 or 2).
     pub format_version: u32,
+    /// Model name.
     pub name: String,
+    /// Simulation settings.
     pub config: SimConfig,
+    /// Next unused block SID.
     pub next_sid: u32,
+    /// Next unused line id.
     pub next_line_id: u32,
+    /// Top-level system.
     pub root: System,
     /// Model variables: name → expression (format v2, #94). Empty in v1 files.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -31,12 +38,19 @@ pub struct Model {
 /// Simulation settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SimConfig {
+    /// Start time in seconds.
     pub start_time: f64,
+    /// Stop time in seconds; greater than `start_time`.
     pub stop_time: f64,
+    /// ODE solver.
     pub solver: SolverKind,
+    /// Relative tolerance (variable-step solvers).
     pub rel_tol: f64,
+    /// Absolute tolerance (variable-step solvers).
     pub abs_tol: f64,
+    /// Largest step in seconds; `None` = automatic.
     pub max_step: Option<f64>,
+    /// Interval between logged samples in seconds.
     pub output_step: f64,
     /// Fixed step size for fixed-step solvers; `None` = auto (#99). Format v2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,9 +89,13 @@ impl Default for SimConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SolverKind {
+    /// Automatic; currently the same as `Ode45`.
     Auto,
+    /// Dormand–Prince 4(5) (SciPy `RK45`).
     Ode45,
+    /// Bogacki–Shampine 2(3) (SciPy `RK23`).
     Ode23,
+    /// Stiff solver (SciPy `BDF`).
     Ode15s,
     /// Fixed-step, no continuous states allowed (Simulink "discrete (no continuous states)").
     FixedDiscrete,
@@ -149,21 +167,30 @@ impl SolverKind {
 /// A (sub)system: blocks and lines. Invariants: blocks sorted by sid, lines by id.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct System {
+    /// Blocks, sorted by SID.
     pub blocks: Vec<Block>,
+    /// Lines, sorted by id.
     pub lines: Vec<Line>,
 }
 
 /// A block instance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Block {
+    /// Unique block id across the whole model.
     pub sid: BlockId,
+    /// Simulink BlockType, e.g. `Gain`.
     pub block_type: String,
+    /// Name, unique within its system.
     pub name: String,
+    /// Rectangle in model units.
     pub position: Rect,
     #[serde(default)]
+    /// Rotation and mirroring.
     pub orientation: Orientation,
+    /// Parameters as Simulink-style strings, by name.
     pub params: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Contents of a subsystem; `None` for other blocks.
     pub system: Option<System>,
 }
 
@@ -194,9 +221,13 @@ impl Block {
 #[serde(rename_all = "snake_case")]
 pub enum Orientation {
     #[default]
+    /// Inputs on the left, outputs on the right (default).
     Right,
+    /// Inputs on the right, outputs on the left.
     Left,
+    /// Inputs at the bottom, outputs at the top.
     Up,
+    /// Inputs at the top, outputs at the bottom.
     Down,
 }
 
@@ -228,41 +259,55 @@ impl Orientation {
 /// Port reference; port numbers start at 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PortRef {
+    /// The block.
     pub block: BlockId,
+    /// Port number, from 1.
     pub port: u32,
 }
 
 /// Branch tap position on the parent polyline.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct TapPoint {
+    /// Index of the polyline segment, from 0.
     pub segment: u32,
+    /// Position along the segment, 0.0 (start) to 1.0 (end).
     pub t: f64,
 }
 
 /// A signal line from one output port.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Line {
+    /// Unique line id across the whole model.
     pub id: LineId,
+    /// Output port the line starts at.
     pub src: PortRef,
     #[serde(default)]
+    /// Bend points; empty for automatic routing.
     pub points: Vec<Point>,
     #[serde(default)]
+    /// Input port the line ends at; `None` for a dangling line.
     pub dst: Option<PortRef>,
     #[serde(default)]
+    /// Branches tapped off this line.
     pub branches: Vec<Branch>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    /// Signal name; empty when unnamed.
     pub name: String,
 }
 
 /// A branch of a line.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Branch {
+    /// Where the branch leaves its parent.
     pub tap: TapPoint,
     #[serde(default)]
+    /// Bend points; empty for automatic routing.
     pub points: Vec<Point>,
     #[serde(default)]
+    /// Input port the branch ends at; `None` if dangling.
     pub dst: Option<PortRef>,
     #[serde(default)]
+    /// Sub-branches.
     pub branches: Vec<Branch>,
 }
 
