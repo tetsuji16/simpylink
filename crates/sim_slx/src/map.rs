@@ -16,6 +16,8 @@ pub struct ImportReport {
     pub warnings: Vec<String>,
     pub unsupported_blocks: Vec<(String, String)>,
     pub dropped: Vec<String>,
+    /// Kept unchanged on export (simpylink cannot edit them) (#178).
+    pub preserved: Vec<String>,
 }
 
 impl ImportReport {
@@ -34,6 +36,7 @@ impl ImportReport {
                 .iter()
                 .map(|(p, t)| format!("[Unsupported] {p} (BlockType {t})")),
         );
+        v.extend(self.preserved.iter().map(|s| format!("[Preserved] {s}")));
         v.extend(self.dropped.iter().map(|s| format!("[Dropped] {s}")));
         v
     }
@@ -493,6 +496,13 @@ fn parse_num_list(s: &str) -> (Vec<f64>, Option<String>) {
     (values, bad)
 }
 
+/// True for a destination on a trigger, enable or other control port (#178).
+fn is_control_port(dst: &str) -> bool {
+    ["#trigger", "#enable", "#ifaction", "#reset", "#state"]
+        .iter()
+        .any(|k| dst.contains(k))
+}
+
 /// `[dx1, dy1; dx2, dy2]` as offsets; None unless every row has two numbers (#176).
 fn parse_points(text: &str) -> Option<Vec<(f64, f64)>> {
     let inner = text.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
@@ -585,6 +595,8 @@ struct Reader<'a> {
     sid_assignments: BTreeMap<String, Vec<BlockId>>,
     sid_occurrences: BTreeMap<String, usize>,
     physical: usize,
+    /// Trigger/enable (and other non-signal port) connections seen so far (#178).
+    control_connections: usize,
     orientation_approximated: usize,
     /// Lines whose bend points were dropped because the source port is unknown (#176).
     unplaced_lines: usize,
@@ -610,6 +622,7 @@ impl Reader<'_> {
     fn system(&mut self, sys_el: &XmlElement, path: &str) -> System {
         let mut sys = System::default();
         let physical_before = self.physical;
+        let control_before = self.control_connections;
         for b in sys_el.children_named("Block") {
             if let Some(blk) = self.block(b, path) {
                 sys.insert_block_sorted(blk);
@@ -627,10 +640,17 @@ impl Reader<'_> {
                 "{path}: {unplaced} lines are routed automatically (source port position unknown)"
             ));
         }
+        // Lines of a system whose lines are not edited are written back unchanged (#178).
         let physical = self.physical - physical_before;
         if physical > 0 {
-            self.report.dropped.push(format!(
-                "{path}: {physical} physical (Simscape) connections are not supported"
+            self.report.preserved.push(format!(
+                "{path}: {physical} physical connections are kept unless lines in this system are edited"
+            ));
+        }
+        let control = self.control_connections - control_before;
+        if control > 0 {
+            self.report.preserved.push(format!(
+                "{path}: {control} trigger/enable connections are kept unless lines in this system are edited"
             ));
         }
         sys
@@ -641,6 +661,11 @@ impl Reader<'_> {
         // `Name` is needed to build the block path, so it comes first.
         let name = b.attr("Name").unwrap_or_default();
         let full = format!("{path}/{name}");
+        if b.children_named("Mask").next().is_some() {
+            self.report
+                .preserved
+                .push(format!("{full}: mask kept as-is"));
+        }
         if name.is_empty() {
             self.report
                 .warnings
@@ -814,14 +839,15 @@ impl Reader<'_> {
                     }
                 }
             }
-            self.report.unsupported_blocks.push((
-                full.clone(),
-                if bt == "Reference" {
-                    format!("Reference:{}", source.replace('\n', " "))
-                } else {
-                    bt.clone()
-                },
+            let kind = if bt == "Reference" {
+                format!("Reference:{}", source.replace('\n', " "))
+            } else {
+                bt.clone()
+            };
+            self.report.preserved.push(format!(
+                "{full}: block kept as-is (BlockType {kind}), not simulated"
             ));
+            self.report.unsupported_blocks.push((full.clone(), kind));
         }
         let mut blk = Block {
             sid,
@@ -874,7 +900,9 @@ impl Reader<'_> {
                 return None;
             }
             let r = parse_port_ref(d, true, &self.sid_map);
-            if r.is_none() {
+            if r.is_none() && is_control_port(d) {
+                self.control_connections += 1;
+            } else if r.is_none() {
                 self.report
                     .dropped
                     .push(format!("{path}: connection to '{d}' is not supported"));
@@ -1154,6 +1182,7 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
         sid_assignments: assigned.occurrences,
         sid_occurrences: BTreeMap::new(),
         physical: 0,
+        control_connections: 0,
         orientation_approximated: 0,
         unplaced_lines: 0,
     };
@@ -1353,6 +1382,22 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
         }
     }
     r.report.warnings.extend(part_warnings);
+    // Parts simpylink does not read are written back unchanged (#178).
+    let stateflow = pkg
+        .parts
+        .iter()
+        .filter(|p| p.name.starts_with("simulink/stateflow/"))
+        .count();
+    if stateflow > 0 {
+        r.report.preserved.push(format!(
+            "Stateflow charts are kept as-is ({stateflow} parts)"
+        ));
+    }
+    if pkg.part("simulink/modelWorkspace.mxarray").is_some() {
+        r.report
+            .preserved
+            .push("model workspace kept as-is (not imported)".into());
+    }
     let report = r.report;
     Ok(SlxImport {
         model,

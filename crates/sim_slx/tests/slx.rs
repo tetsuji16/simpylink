@@ -831,11 +831,13 @@ fn opaque_port_counts_preserve_lines_and_aggregate_physical_connections() {
         !diagnostics.iter().any(|d| d.code == "E_PORT_OUT_OF_RANGE"),
         "{diagnostics:?}"
     );
+    // Physical connections are written back unchanged, so they are Preserved (#178).
     assert!(imp
         .report
-        .dropped
+        .preserved
         .iter()
-        .any(|d| d.contains("3 physical (Simscape) connections")));
+        .any(|d| d
+            .contains("3 physical connections are kept unless lines in this system are edited")));
     let out = write_slx_bytes(&imp.model, None).unwrap();
     let package = read_package(&out).unwrap();
     let xml = String::from_utf8_lossy(
@@ -1246,4 +1248,44 @@ fn empty_model_writes_a_valid_package() {
         root.contains("<P Name=\"SIDHighWatermark\">0</P>"),
         "{root}"
     );
+}
+
+/// #178: what export keeps unchanged is listed as Preserved, separately from Dropped.
+#[test]
+fn import_report_lists_preserved_items() {
+    let root = br#"<System><Block BlockType="Unlisted" Name="U" SID="1"><PortCounts in="1" out="1"/></Block><Block BlockType="SubSystem" Name="Masked" SID="2"><Mask><Type>custom</Type></Mask><System/></Block><Block BlockType="Gain" Name="G" SID="3"/><Line><P Name="Src">3#out:1</P><P Name="Dst">1#lconn:1</P></Line><Line><P Name="Src">3#rconn:1</P><P Name="Dst">1#lconn:2</P></Line></System>"#;
+    let with_stateflow = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+        ("simulink/stateflow/machine.xml", b"<machine/>"),
+    ]);
+    let imp = read_slx_bytes(&with_stateflow, "m").unwrap();
+    assert_eq!(imp.report.preserved.len(), 4, "{:?}", imp.report.preserved);
+    assert!(imp.report.preserved[0].contains("U: block kept as-is (BlockType Unlisted)"));
+    assert!(imp
+        .report
+        .preserved
+        .iter()
+        .any(|p| p == "m/Masked: mask kept as-is"));
+    assert!(imp
+        .report
+        .preserved
+        .iter()
+        .any(|p| p == "Stateflow charts are kept as-is (1 parts)"));
+    assert!(imp
+        .report
+        .preserved
+        .iter()
+        .any(|p| p.contains("2 physical connections")));
+    assert!(imp.report.dropped.is_empty(), "{:?}", imp.report.dropped);
+    let lines = imp.report.lines();
+    let at = |prefix: &str| lines.iter().position(|l| l.starts_with(prefix));
+    assert!(at("[Unsupported]") < at("[Preserved]"));
+
+    let without = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+    ]);
+    let imp = read_slx_bytes(&without, "m").unwrap();
+    assert!(!imp.report.preserved.iter().any(|p| p.contains("Stateflow")));
 }

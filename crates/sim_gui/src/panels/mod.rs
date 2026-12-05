@@ -535,8 +535,22 @@ pub fn message_windows(ctx: &egui::Context, st: &mut AppState) {
                 egui::ScrollArea::vertical()
                     .max_height(300.0)
                     .show(ui, |ui| {
+                        // Preserved and Dropped items get their own headings (#178).
+                        let mut section = "";
                         for l in lines {
-                            ui.label(l);
+                            let (heading, text) = if let Some(t) = l.strip_prefix("[Preserved] ") {
+                                ("Preserved (kept unchanged on export)", t)
+                            } else if let Some(t) = l.strip_prefix("[Dropped] ") {
+                                ("Dropped (lost on export)", t)
+                            } else {
+                                ("", l.as_str())
+                            };
+                            if heading != section && !heading.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(heading).strong());
+                            }
+                            section = heading;
+                            ui.label(text);
                         }
                     });
             });
