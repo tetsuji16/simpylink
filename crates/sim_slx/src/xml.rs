@@ -6,28 +6,41 @@ use quick_xml::Reader;
 /// XML node.
 #[derive(Debug, Clone, PartialEq)]
 pub enum XmlNode {
+    /// An element.
     Element(XmlElement),
+    /// Character data, unescaped.
     Text(String),
+    /// An entity reference such as `&nbsp;`, kept by name.
     EntityRef(String),
+    /// A CDATA section.
     CData(String),
+    /// A comment.
     Comment(String),
+    /// The XML declaration contents.
     Decl(String),
+    /// A processing instruction.
     PI(String),
+    /// A DOCTYPE declaration.
     DocType(String),
 }
 
 /// Element with raw (escaped) attribute values.
 #[derive(Debug, Clone, PartialEq)]
 pub struct XmlElement {
+    /// Element name.
     pub name: String,
+    /// Attributes in document order.
     pub attrs: Vec<(String, String)>,
+    /// Child nodes in document order.
     pub children: Vec<XmlNode>,
+    /// True when written as `<name/>`.
     pub self_closing: bool,
 }
 
 /// Document.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct XmlDocument {
+    /// Top-level nodes (declaration, root element, whitespace).
     pub nodes: Vec<XmlNode>,
 }
 

@@ -8,13 +8,16 @@ use std::path::{Path, PathBuf};
 /// One part.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpcPart {
+    /// Part name inside the ZIP, without a leading `/`.
     pub name: String,
+    /// Raw part contents.
     pub data: Vec<u8>,
 }
 
 /// A package (parts in ZIP order).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct OpcPackage {
+    /// Parts in their original ZIP order.
     pub parts: Vec<OpcPart>,
 }
 
