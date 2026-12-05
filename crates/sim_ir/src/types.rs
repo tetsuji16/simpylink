@@ -200,8 +200,13 @@ pub enum IrBlockKind {
 impl IrBlockKind {
     /// True if inputs are needed to compute outputs at the same time.
     pub fn direct_feedthrough(&self) -> bool {
+        // Every kind is listed so that a new block kind must decide here (#205).
         match self {
             IrBlockKind::TransferFcn { d, .. } | IrBlockKind::StateSpace { d, .. } => *d != 0.0,
+            // Output = P*u + I-state + D*N*(u - filter state): without P and D the
+            // input does not reach the output in the same step (#205, unverified
+            // against Simulink).
+            IrBlockKind::Pid { p, d, .. } => *p != 0.0 || *d != 0.0,
             IrBlockKind::Constant { .. }
             | IrBlockKind::ConstantVector { .. }
             | IrBlockKind::Step { .. }
@@ -210,8 +215,28 @@ impl IrBlockKind {
             | IrBlockKind::DiscreteIntegrator { .. }
             | IrBlockKind::SineWave { .. }
             | IrBlockKind::Clock => false,
-            IrBlockKind::Terminator => true,
-            _ => true,
+            IrBlockKind::Gain { .. }
+            | IrBlockKind::GainVector { .. }
+            | IrBlockKind::Mux { .. }
+            | IrBlockKind::Demux { .. }
+            | IrBlockKind::Sum { .. }
+            | IrBlockKind::Product { .. }
+            | IrBlockKind::Abs
+            | IrBlockKind::Trig { .. }
+            | IrBlockKind::Signum
+            | IrBlockKind::MathFn { .. }
+            | IrBlockKind::Sqrt { .. }
+            | IrBlockKind::MinMax { .. }
+            | IrBlockKind::DeadZone { .. }
+            | IrBlockKind::Relational { .. }
+            | IrBlockKind::Logic { .. }
+            | IrBlockKind::Bias { .. }
+            | IrBlockKind::Saturate { .. }
+            | IrBlockKind::Switch { .. }
+            | IrBlockKind::Scope
+            | IrBlockKind::Terminator
+            | IrBlockKind::Outport { .. }
+            | IrBlockKind::ZeroOrderHold => true,
         }
     }
     /// Number of continuous states.

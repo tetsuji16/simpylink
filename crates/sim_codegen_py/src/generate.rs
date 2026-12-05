@@ -281,6 +281,9 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => {
             format!("d[{d0}]")
         }
+        // Integral-only PID has no direct feedthrough (#205): its input may not be
+        // computed yet, so the output must not mention it.
+        IrBlockKind::Pid { p, d, .. } if *p == 0.0 && *d == 0.0 => format!("x[{s0}]"),
         IrBlockKind::Pid { .. } => {
             let u = c.u(b, 0);
             format!(

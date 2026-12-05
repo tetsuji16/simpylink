@@ -35,7 +35,7 @@
 | StateSpace | y = Cx + D·u1、dx/dt = Ax + B·u1 | D≠0 のとき○ | n | 0 | 連続 | #74 |
 | UnitDelay | y = d；ヒット時 d ← u1 | – | 0 | 1 | 継承→解決必須 | #75 |
 | DiscreteIntegrator | 前進 Euler：y = d；ヒット時 d ← d + gainval·Ts·u1 | – | 0 | 1 | 離散（"1"） | #76 |
-| PIDController | 並列形：y = P·u + xi + D·N·(u − w)；dxi/dt = I·u；dw/dt = N·(u − w) | ○ | 2 | 0 | 連続 | #77 |
+| PIDController | 並列形：y = P·u + xi + D·N·(u − w)；dxi/dt = I·u；dw/dt = N·(u − w) | P≠0 または D≠0 のとき○（P = D = 0 の積分のみは直達なし。Simulink での扱いは未検証、#205） | 2 | 0 | 連続 | #77 |
 | Sin（Sine Wave） | y = Amplitude·sin(Frequency·t + Phase) + Bias | – | 0 | 0 | 連続 | #80 |
 | Clock | y = t | – | 0 | 0 | 連続 | #80 |
 
