@@ -1,6 +1,8 @@
 //! Block lowering: parameter evaluation into IrBlockKind.
 use crate::realize::tf_to_ss;
-use crate::types::{IrBlockKind, LogicOp, MathOp, RelOp, SampleTime, SqrtOp, TrigOp};
+use crate::types::{
+    DtcConv, DtcRound, IrBlockKind, LogicOp, MathOp, RelOp, SampleTime, SqrtOp, TrigOp,
+};
 use sim_core::diag::{codes::*, Diagnostic, Location};
 use sim_core::expr::{parse_value_in, Matrix};
 use sim_core::library::{
@@ -119,6 +121,41 @@ impl L<'_> {
     fn text(&self, name: &str) -> Result<&str, Diagnostic> {
         self.raw(name)
     }
+}
+
+/// The conversion for an `OutDataTypeStr`, or `None` for a type computed as double
+/// with a warning (fixdt, int64, buses, names, …) (#172).
+pub fn dtc_conv(ty: &str, rnd: &str, saturate: bool) -> Option<DtcConv> {
+    let ty = ty.trim();
+    if ty.starts_with("Inherit:") || ty == "double" || ty == "single" {
+        return Some(DtcConv::PassThrough);
+    }
+    if ty == "boolean" {
+        return Some(DtcConv::Boolean);
+    }
+    let (signed, bits) = match ty {
+        "int8" => (true, 8),
+        "int16" => (true, 16),
+        "int32" => (true, 32),
+        "uint8" => (false, 8),
+        "uint16" => (false, 16),
+        "uint32" => (false, 32),
+        _ => return None,
+    };
+    let round = match rnd {
+        "Floor" => DtcRound::Floor,
+        "Ceiling" => DtcRound::Ceiling,
+        "Nearest" => DtcRound::Nearest,
+        "Round" => DtcRound::Round,
+        "Convergent" => DtcRound::Convergent,
+        _ => DtcRound::Zero,
+    };
+    Some(DtcConv::Int {
+        bits,
+        signed,
+        round,
+        saturate,
+    })
 }
 
 fn dims(m: &Matrix) -> String {
@@ -349,6 +386,27 @@ pub fn lower_block_in(
             )
         }
         "Scope" => (IrBlockKind::Scope, None),
+        "Display" => (IrBlockKind::Display, None),
+        "ToWorkspace" => {
+            let variable = l.text("VariableName")?.trim().to_string();
+            if variable.is_empty() {
+                return Err(l.domain("variable name must not be empty"));
+            }
+            (IrBlockKind::ToWorkspace { variable }, None)
+        }
+        "DataTypeConversion" => {
+            let conv = dtc_conv(
+                l.text("OutDataTypeStr")?,
+                l.text("RndMeth")?,
+                l.text("SaturateOnIntegerOverflow")? == "on",
+            );
+            (
+                IrBlockKind::DataTypeConversion {
+                    conv: conv.unwrap_or(DtcConv::PassThrough),
+                },
+                l.st()?,
+            )
+        }
         "Terminator" => (IrBlockKind::Terminator, None),
         "Outport" if is_root => {
             let port = l

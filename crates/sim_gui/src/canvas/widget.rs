@@ -15,7 +15,7 @@ use sim_core::ids::BlockId;
 use sim_core::model::{Branch, Orientation, PortRef};
 use sim_core::model::{Model, System};
 use sim_core::path::SystemPath;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Drag-and-drop payload from the library browser (block_type).
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +34,8 @@ pub struct CanvasWidget<'a> {
     pub hover_pos: &'a mut Option<ScreenPos>,
     /// Line routes kept between frames, with the model revision that keys them (#216).
     pub routes: Option<(&'a mut RouteCache, u64)>,
+    /// Last logged values of Display blocks, shown inside them (#172).
+    pub display_values: Option<&'a BTreeMap<BlockId, Vec<f64>>>,
 }
 
 /// egui modifiers → canvas modifiers (`ctrl` = Ctrl, or Cmd on macOS).
@@ -256,8 +258,51 @@ impl<'a> CanvasWidget<'a> {
                 }
                 None => paint(&painter, rect, sys, self.controller),
             }
+            if let Some(values) = self.display_values {
+                paint_display_values(&painter, rect, sys, self.controller, values);
+            }
         }
         actions
+    }
+}
+
+/// Text shown in a Display block for its last values (#172).
+pub fn display_text(values: &[f64]) -> String {
+    values
+        .iter()
+        .map(|v| format!("{v:.4}"))
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+/// Paints the last values inside the Display blocks of `sys` (#172).
+pub fn paint_display_values(
+    painter: &egui::Painter,
+    rect: Rect,
+    sys: &System,
+    c: &CanvasController,
+    values: &BTreeMap<BlockId, Vec<f64>>,
+) {
+    let z = c.view.zoom;
+    let p = |pt: Point| to_pos(rect.min, &c.view, pt);
+    for b in sys.blocks.iter().filter(|b| b.block_type == "Display") {
+        let Some(v) = values.get(&b.sid) else {
+            continue;
+        };
+        let r = Rect::from_two_pos(
+            p(Point::new(b.position.left, b.position.top)),
+            p(Point::new(b.position.right, b.position.bottom)),
+        );
+        let inner = r.shrink(2.0 * z.max(0.5));
+        painter.rect_filled(inner, CornerRadius::ZERO, Color32::WHITE);
+        let font = FontId::new((11.0 * z).clamp(4.0, 60.0), diagram_family());
+        painter.text(
+            inner.center(),
+            egui::Align2::CENTER_CENTER,
+            display_text(v),
+            font,
+            BLACK,
+        );
     }
 }
 

@@ -16,7 +16,7 @@ use sim_core::library::{fill_default_params, new_block, spec};
 use sim_core::model::{Model, System};
 use sim_core::path::SystemPath;
 use sim_runner::{RunStatus, SimResults};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Most lines kept in the run log; older lines are dropped.
@@ -632,6 +632,26 @@ impl AppState {
         self.results = results;
         self.scope_cache.clear();
         self.results_generation = self.results_generation.wrapping_add(1);
+    }
+
+    /// Last values of the Display blocks in the current results, by block (#172).
+    pub fn display_values(&self) -> BTreeMap<BlockId, Vec<f64>> {
+        let mut out: BTreeMap<BlockId, Vec<f64>> = BTreeMap::new();
+        let Some(results) = self.results.as_ref() else {
+            return out;
+        };
+        let sys = self.current_system();
+        for ch in &results.channels {
+            let sid = BlockId(ch.block_sid);
+            let is_display = sys
+                .blocks
+                .iter()
+                .any(|b| b.sid == sid && b.block_type == "Display");
+            if let (true, Some(v)) = (is_display, ch.values.last()) {
+                out.entry(sid).or_default().push(*v);
+            }
+        }
+        out
     }
 
     /// All points of Scope `sid` from the current results; computed once per result set.

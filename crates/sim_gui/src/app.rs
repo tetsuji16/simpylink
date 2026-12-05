@@ -709,12 +709,14 @@ impl eframe::App for SimpylinkApp {
                     }
                     return;
                 }
+                let display_values = st.display_values();
                 let actions = CanvasWidget {
                     model: &st.doc.model,
                     path: &st.doc.path,
                     controller: &mut st.canvas,
                     hover_pos: &mut self.hover,
                     routes: Some((&mut self.route_cache, st.revision)),
+                    display_values: Some(&display_values),
                 }
                 .show(ui);
                 st.handle_actions(actions);

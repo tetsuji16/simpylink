@@ -66,7 +66,7 @@ pub struct BlockSpec {
 }
 
 /// Library headings in display order.
-pub const LIBRARIES: [&str; 9] = [
+pub const LIBRARIES: [&str; 10] = [
     "Sources",
     "Sinks",
     "Math Operations",
@@ -76,6 +76,7 @@ pub const LIBRARIES: [&str; 9] = [
     "Logic and Bit Operations",
     "Ports & Subsystems",
     "Signal Routing",
+    "Signal Attributes",
 ];
 
 const fn p(
@@ -947,6 +948,70 @@ static REGISTRY: &[BlockSpec] = &[
         ports: ports_0_0,
         base_name: "Goto Tag Visibility",
         description: "Define the scope of a Goto tag",
+    },
+    BlockSpec {
+        block_type: "Display",
+        display_name: "Display",
+        library: "Sinks",
+        default_size: (90.0, 30.0),
+        params: &[
+            p("Format", "Format", "short", ParamKind::Text),
+            p("Decimation", "Decimation", "1", ParamKind::Text),
+        ],
+        ports: ports_1_0,
+        base_name: "Display",
+        description: "Show the last value of the input (logged as a channel)",
+    },
+    BlockSpec {
+        block_type: "ToWorkspace",
+        display_name: "To Workspace",
+        library: "Sinks",
+        default_size: (60.0, 30.0),
+        params: &[
+            p("VariableName", "Variable name", "simout", ParamKind::Text),
+            p("SaveFormat", "Save format", "Timeseries", ParamKind::Text),
+            p("SampleTime", "Sample time (-1 for inherited)", "-1", ST),
+        ],
+        ports: ports_1_0,
+        base_name: "To Workspace",
+        description: "Log the input as a channel named after the variable",
+    },
+    BlockSpec {
+        block_type: "DataTypeConversion",
+        display_name: "Data Type Conversion",
+        library: "Signal Attributes",
+        default_size: (40.0, 30.0),
+        params: &[
+            p(
+                "OutDataTypeStr",
+                "Output data type",
+                "Inherit: Inherit via back propagation",
+                ParamKind::Text,
+            ),
+            p(
+                "RndMeth",
+                "Integer rounding mode",
+                "Zero",
+                ParamKind::Enum(&[
+                    "Zero",
+                    "Floor",
+                    "Ceiling",
+                    "Nearest",
+                    "Round",
+                    "Convergent",
+                    "Simplest",
+                ]),
+            ),
+            p(
+                "SaturateOnIntegerOverflow",
+                "Saturate on integer overflow",
+                "off",
+                ParamKind::Enum(&["on", "off"]),
+            ),
+        ],
+        ports: ports_1_1,
+        base_name: "Data Type Conversion",
+        description: "Convert the input to another data type (computed in double)",
     },
 ];
 

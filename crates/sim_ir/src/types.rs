@@ -179,6 +179,16 @@ pub enum IrBlockKind {
         threshold: f64,
     },
     Scope,
+    /// Display sink, logged as a channel (#172).
+    Display,
+    /// To Workspace sink, logged as a channel named `variable` (#172).
+    ToWorkspace {
+        variable: String,
+    },
+    /// Data Type Conversion computed in double (#172).
+    DataTypeConversion {
+        conv: DtcConv,
+    },
     /// Consume an input signal without producing an output.
     Terminator,
     Outport {
@@ -282,6 +292,9 @@ impl IrBlockKind {
             | IrBlockKind::Saturate { .. }
             | IrBlockKind::Switch { .. }
             | IrBlockKind::Scope
+            | IrBlockKind::Display
+            | IrBlockKind::ToWorkspace { .. }
+            | IrBlockKind::DataTypeConversion { .. }
             | IrBlockKind::Terminator
             | IrBlockKind::Outport { .. }
             | IrBlockKind::ZeroOrderHold => true,
@@ -449,6 +462,51 @@ pub enum LogicOp {
     Xor,
     Nxor,
     Not,
+}
+
+/// What a Data Type Conversion computes (#172).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtcConv {
+    /// double, single and inherited types: the input unchanged.
+    PassThrough,
+    /// boolean: 1.0 for a nonzero input, else 0.0.
+    Boolean,
+    /// int8 … uint32: rounded, then saturated or wrapped to the range.
+    Int {
+        bits: u32,
+        signed: bool,
+        round: DtcRound,
+        saturate: bool,
+    },
+}
+
+/// Integer rounding mode of a Data Type Conversion (#172).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtcRound {
+    /// Toward zero (also used for Simplest).
+    Zero,
+    Floor,
+    Ceiling,
+    /// Toward +inf at halves: floor(u + 0.5).
+    Nearest,
+    /// Away from zero at halves.
+    Round,
+    /// To even at halves.
+    Convergent,
+}
+
+impl DtcRound {
+    /// Name passed to the generated `_to_int` helper.
+    pub fn py_name(self) -> &'static str {
+        match self {
+            DtcRound::Zero => "zero",
+            DtcRound::Floor => "floor",
+            DtcRound::Ceiling => "ceiling",
+            DtcRound::Nearest => "nearest",
+            DtcRound::Round => "round",
+            DtcRound::Convergent => "convergent",
+        }
+    }
 }
 
 /// One logged channel.

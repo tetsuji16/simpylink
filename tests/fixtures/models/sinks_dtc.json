@@ -1,0 +1,317 @@
+{
+  "format": "simpylink-model",
+  "format_version": 1,
+  "name": "sinks_dtc",
+  "config": {
+    "start_time": 0.0,
+    "stop_time": 1.0,
+    "solver": "auto",
+    "rel_tol": 0.001,
+    "abs_tol": 1e-6,
+    "max_step": null,
+    "output_step": 0.5
+  },
+  "next_sid": 12,
+  "next_line_id": 8,
+  "root": {
+    "blocks": [
+      {
+        "sid": 1,
+        "block_type": "Clock",
+        "name": "Clock",
+        "position": [
+          30.0,
+          50.0,
+          60.0,
+          80.0
+        ],
+        "orientation": "right",
+        "params": {}
+      },
+      {
+        "sid": 2,
+        "block_type": "Gain",
+        "name": "Gain",
+        "position": [
+          110.0,
+          50.0,
+          140.0,
+          80.0
+        ],
+        "orientation": "right",
+        "params": {
+          "Gain": "2.6",
+          "SampleTime": "-1"
+        }
+      },
+      {
+        "sid": 3,
+        "block_type": "DataTypeConversion",
+        "name": "Data Type Conversion",
+        "position": [
+          200.0,
+          30.0,
+          240.0,
+          60.0
+        ],
+        "orientation": "right",
+        "params": {
+          "OutDataTypeStr": "int8",
+          "RndMeth": "Floor",
+          "SaturateOnIntegerOverflow": "off"
+        }
+      },
+      {
+        "sid": 4,
+        "block_type": "Display",
+        "name": "Display",
+        "position": [
+          290.0,
+          30.0,
+          380.0,
+          60.0
+        ],
+        "orientation": "right",
+        "params": {
+          "Decimation": "1",
+          "Format": "short"
+        }
+      },
+      {
+        "sid": 5,
+        "block_type": "DataTypeConversion",
+        "name": "Data Type Conversion1",
+        "position": [
+          200.0,
+          90.0,
+          240.0,
+          120.0
+        ],
+        "orientation": "right",
+        "params": {
+          "OutDataTypeStr": "int8",
+          "RndMeth": "Zero",
+          "SaturateOnIntegerOverflow": "on"
+        }
+      },
+      {
+        "sid": 6,
+        "block_type": "ToWorkspace",
+        "name": "To Workspace",
+        "position": [
+          290.0,
+          90.0,
+          350.0,
+          120.0
+        ],
+        "orientation": "right",
+        "params": {
+          "SampleTime": "-1",
+          "SaveFormat": "Timeseries",
+          "VariableName": "y"
+        }
+      },
+      {
+        "sid": 7,
+        "block_type": "Constant",
+        "name": "Constant",
+        "position": [
+          50.0,
+          150.0,
+          80.0,
+          180.0
+        ],
+        "orientation": "right",
+        "params": {
+          "SampleTime": "inf",
+          "Value": "300"
+        }
+      },
+      {
+        "sid": 8,
+        "block_type": "DataTypeConversion",
+        "name": "Data Type Conversion2",
+        "position": [
+          200.0,
+          150.0,
+          240.0,
+          180.0
+        ],
+        "orientation": "right",
+        "params": {
+          "OutDataTypeStr": "int8",
+          "RndMeth": "Zero",
+          "SaturateOnIntegerOverflow": "off"
+        }
+      },
+      {
+        "sid": 9,
+        "block_type": "ToWorkspace",
+        "name": "To Workspace1",
+        "position": [
+          290.0,
+          150.0,
+          350.0,
+          180.0
+        ],
+        "orientation": "right",
+        "params": {
+          "SampleTime": "-1",
+          "SaveFormat": "Timeseries",
+          "VariableName": "w"
+        }
+      },
+      {
+        "sid": 10,
+        "block_type": "DataTypeConversion",
+        "name": "Data Type Conversion3",
+        "position": [
+          200.0,
+          210.0,
+          240.0,
+          240.0
+        ],
+        "orientation": "right",
+        "params": {
+          "OutDataTypeStr": "fixdt(1,16,15)",
+          "RndMeth": "Zero",
+          "SaturateOnIntegerOverflow": "off"
+        }
+      },
+      {
+        "sid": 11,
+        "block_type": "Scope",
+        "name": "Scope",
+        "position": [
+          290.0,
+          49.0,
+          320.0,
+          81.0
+        ],
+        "orientation": "right",
+        "params": {
+          "NumInputPorts": "1"
+        }
+      }
+    ],
+    "lines": [
+      {
+        "id": 1,
+        "src": {
+          "block": 1,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 2,
+          "port": 1
+        },
+        "branches": [
+          {
+            "tap": {
+              "segment": 0,
+              "t": 0.5
+            },
+            "points": [],
+            "dst": {
+              "block": 10,
+              "port": 1
+            },
+            "branches": []
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "src": {
+          "block": 2,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 3,
+          "port": 1
+        },
+        "branches": [
+          {
+            "tap": {
+              "segment": 0,
+              "t": 0.5
+            },
+            "points": [],
+            "dst": {
+              "block": 5,
+              "port": 1
+            },
+            "branches": []
+          }
+        ]
+      },
+      {
+        "id": 3,
+        "src": {
+          "block": 3,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 4,
+          "port": 1
+        },
+        "branches": []
+      },
+      {
+        "id": 4,
+        "src": {
+          "block": 5,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 6,
+          "port": 1
+        },
+        "branches": []
+      },
+      {
+        "id": 5,
+        "src": {
+          "block": 7,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 8,
+          "port": 1
+        },
+        "branches": []
+      },
+      {
+        "id": 6,
+        "src": {
+          "block": 8,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 9,
+          "port": 1
+        },
+        "branches": []
+      },
+      {
+        "id": 7,
+        "src": {
+          "block": 10,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 11,
+          "port": 1
+        },
+        "branches": []
+      }
+    ]
+  }
+}

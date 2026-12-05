@@ -95,6 +95,25 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
                 }
             }
         }
+        if fb.block.block_type == "DataTypeConversion" {
+            let dt = fb
+                .block
+                .params
+                .get("OutDataTypeStr")
+                .map(String::as_str)
+                .unwrap_or("");
+            if crate::lower::dtc_conv(dt, "", false).is_none() {
+                diags.push(Diagnostic::warning(
+                    W_DATA_TYPE_IGNORED,
+                    format!(
+                        "data type '{}' of '{}' is ignored; computing in double",
+                        dt.trim(),
+                        fb.block.name
+                    ),
+                    Location::block(&fb.path, fb.block.sid),
+                ));
+            }
+        }
         if fb.block.block_type == "Trigonometry"
             && fb
                 .block
@@ -536,6 +555,35 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             }
         }
     }
+    // Display and To Workspace channels come after every Scope, in SID order (#172).
+    let mut sinks: Vec<IrLog> = vec![];
+    for sid in &nodes {
+        let Some(&b) = by_sid.get(sid) else {
+            continue;
+        };
+        let name = match &b.kind {
+            IrBlockKind::Display => log_name_at(parent_names(sid), &b.name, None),
+            IrBlockKind::ToWorkspace { variable } => variable.clone(),
+            _ => continue,
+        };
+        sinks.push(IrLog {
+            name,
+            block_sid: *sid,
+            port: 1,
+            signal: b.inputs.first().copied().flatten(),
+            element: None,
+        });
+    }
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for l in logs.iter().chain(sinks.iter()) {
+        *counts.entry(l.name.clone()).or_default() += 1;
+    }
+    for mut l in sinks {
+        if counts.get(&l.name).copied().unwrap_or(0) > 1 {
+            l.name = format!("{} (SID {})", l.name, l.block_sid.0);
+        }
+        push_logs(&mut logs, l, &signals);
+    }
     let mut outs: Vec<(u32, BlockId)> = blocks
         .iter()
         .filter_map(|b| {
@@ -696,6 +744,8 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::Mux { .. }
             | IrBlockKind::Demux { .. }
             | IrBlockKind::Scope
+            | IrBlockKind::Display
+            | IrBlockKind::ToWorkspace { .. }
             | IrBlockKind::Outport { .. }
             | IrBlockKind::Terminator
     )

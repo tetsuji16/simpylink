@@ -291,6 +291,71 @@ pub fn fixtures() -> Vec<Model> {
             ln(4, (4, 1), (5, 4)),
         ],
     ));
+    // Display, To Workspace and Data Type Conversion (#172)
+    let dtc = |sid, name: &str, ty: &str, rnd: &str, sat: &str, y| {
+        blk(
+            sid,
+            "DataTypeConversion",
+            name,
+            200.0,
+            y,
+            &[
+                ("OutDataTypeStr", ty),
+                ("RndMeth", rnd),
+                ("SaturateOnIntegerOverflow", sat),
+            ],
+        )
+    };
+    v.push(model(
+        "sinks_dtc",
+        1.0,
+        0.5,
+        1e-3,
+        1e-6,
+        vec![
+            blk(1, "Clock", "Clock", 30.0, 50.0, &[]),
+            blk(2, "Gain", "Gain", 110.0, 50.0, &[("Gain", "2.6")]),
+            dtc(3, "Data Type Conversion", "int8", "Floor", "off", 30.0),
+            blk(4, "Display", "Display", 290.0, 30.0, &[]),
+            dtc(5, "Data Type Conversion1", "int8", "Zero", "on", 90.0),
+            blk(
+                6,
+                "ToWorkspace",
+                "To Workspace",
+                290.0,
+                90.0,
+                &[("VariableName", "y")],
+            ),
+            c(7, "Constant", "300", 150.0),
+            dtc(8, "Data Type Conversion2", "int8", "Zero", "off", 150.0),
+            blk(
+                9,
+                "ToWorkspace",
+                "To Workspace1",
+                290.0,
+                150.0,
+                &[("VariableName", "w")],
+            ),
+            dtc(
+                10,
+                "Data Type Conversion3",
+                "fixdt(1,16,15)",
+                "Zero",
+                "off",
+                210.0,
+            ),
+            scope(11, 290.0),
+        ],
+        vec![
+            ln_branch(1, (1, 1), (2, 1), (10, 1)),
+            ln_branch(2, (2, 1), (3, 1), (5, 1)),
+            ln(3, (3, 1), (4, 1)),
+            ln(4, (5, 1), (6, 1)),
+            ln(5, (7, 1), (8, 1)),
+            ln(6, (8, 1), (9, 1)),
+            ln(7, (10, 1), (11, 1)),
+        ],
+    ));
     v.push(model(
         "first_order_lag",
         1.0,

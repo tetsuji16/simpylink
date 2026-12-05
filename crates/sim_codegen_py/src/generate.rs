@@ -3,7 +3,9 @@ use crate::emit::{py_comment, py_float, py_matrix, py_str, py_vector, PyWriter};
 use crate::runtime::RUNTIME_FORMAT1;
 use crate::{CodegenError, CodegenOptions, GeneratedCode};
 use sim_ir::naming::script_file_name;
-use sim_ir::{IrBlock, IrBlockKind, LogicOp, MathOp, RelOp, SignalId, SimIr, SqrtOp, TrigOp};
+use sim_ir::{
+    DtcConv, IrBlock, IrBlockKind, LogicOp, MathOp, RelOp, SignalId, SimIr, SqrtOp, TrigOp,
+};
 use std::collections::BTreeMap;
 
 type R<T> = Result<T, CodegenError>;
@@ -223,7 +225,11 @@ fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => {
             Some(slice(&b.disc_state, "d")?)
         }
-        IrBlockKind::Scope | IrBlockKind::Terminator | IrBlockKind::Outport { .. } => None,
+        IrBlockKind::Scope
+        | IrBlockKind::Display
+        | IrBlockKind::ToWorkspace { .. }
+        | IrBlockKind::Terminator
+        | IrBlockKind::Outport { .. } => None,
         _ => return Err(unsupported()),
     })
 }
@@ -322,6 +328,31 @@ fn zero_crossing_signals(w: &mut PyWriter, c: &Ctx, ir: &SimIr, zoh: bool) -> R<
     w.blank();
     Ok(())
 }
+
+/// Integer conversion of Data Type Conversion (#172), emitted only when used.
+const TO_INT_HELPER: &str = r#"def _to_int(v, bits, signed, mode, saturate):
+    """Round v to an integer type of the given width; the result stays a float."""
+    lo = -(2 ** (bits - 1)) if signed else 0
+    hi = lo + 2 ** bits - 1
+    if math.isnan(v):
+        return 0.0
+    if math.isinf(v):
+        return float(hi if v > 0 else lo)
+    if mode == "floor":
+        r = math.floor(v)
+    elif mode == "ceiling":
+        r = math.ceil(v)
+    elif mode == "nearest":
+        r = math.floor(v + 0.5)
+    elif mode == "round":
+        r = math.copysign(math.floor(abs(v) + 0.5), v)
+    elif mode == "convergent":
+        r = round(v)
+    else:
+        r = math.trunc(v)
+    if saturate:
+        return float(min(max(r, lo), hi))
+    return float((r - lo) % (2 ** bits) + lo)"#;
 
 fn period(b: &IrBlock) -> R<String> {
     match b.sample_time {
@@ -517,8 +548,28 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
             ),
             _ => c.u(b, 0),
         },
-        IrBlockKind::Scope | IrBlockKind::Terminator | IrBlockKind::Outport { .. } => {
-            return Ok(None)
+        IrBlockKind::Scope
+        | IrBlockKind::Display
+        | IrBlockKind::ToWorkspace { .. }
+        | IrBlockKind::Terminator
+        | IrBlockKind::Outport { .. } => return Ok(None),
+        IrBlockKind::DataTypeConversion { conv } => {
+            let u = c.u(b, 0);
+            match conv {
+                DtcConv::PassThrough => u,
+                DtcConv::Boolean => format!("1.0 if {u} != 0.0 else 0.0"),
+                DtcConv::Int {
+                    bits,
+                    signed,
+                    round,
+                    saturate,
+                } => format!(
+                    "_to_int({u}, {bits}, {}, \"{}\", {})",
+                    if *signed { "True" } else { "False" },
+                    round.py_name(),
+                    if *saturate { "True" } else { "False" }
+                ),
+            }
         }
         // Vector constants and gains are handled by `vector_expr`, Mux by `mux_expr`
         // and Demux by `demux_exprs`.
@@ -760,6 +811,20 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.line("    phase = 0.0");
         w.line("return phase < period * width - tol");
         w.dedent();
+        w.blank();
+        w.blank();
+    }
+    if ir.blocks.iter().any(|b| {
+        matches!(
+            b.kind,
+            IrBlockKind::DataTypeConversion {
+                conv: DtcConv::Int { .. }
+            }
+        )
+    }) {
+        for line in TO_INT_HELPER.lines() {
+            w.line(line);
+        }
         w.blank();
         w.blank();
     }

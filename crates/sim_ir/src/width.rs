@@ -202,7 +202,9 @@ fn out_widths(
             }
             n.max(w1)
         }
-        IrBlockKind::ZeroOrderHold => ins.first().copied().unwrap_or(1),
+        IrBlockKind::ZeroOrderHold | IrBlockKind::DataTypeConversion { .. } => {
+            ins.first().copied().unwrap_or(1)
+        }
         IrBlockKind::Mux { .. } => ins.iter().sum(),
         IrBlockKind::Demux { widths } => {
             let w1 = ins.first().copied().unwrap_or(1);
