@@ -21,7 +21,7 @@ eframe = "0.36"
 egui_plot = "0.37"
 rfd = "0.15"
 clap = { version = "4.5", features = ["derive"] }
-zip = { version = "8", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 quick-xml = "0.41"
 tempfile = "3"
 sim_core = { path = "crates/sim_core" }

@@ -113,7 +113,10 @@ pub fn read_package_with_limits(bytes: &[u8], limits: &OpcLimits) -> Result<OpcP
         let mut f = ar
             .by_index(i)
             .map_err(|e| SlxError::Package(e.to_string()))?;
-        let name = f.name().to_string();
+        let name = f
+            .name()
+            .map_err(|e| SlxError::Package(e.to_string()))?
+            .to_string();
         if name.ends_with('/') {
             continue;
         }

@@ -34,10 +34,18 @@ at run time. They are **not** bundled with simpylink; the user installs them wit
 
 ```bash
 cargo install cargo-deny --locked
-cargo deny check licenses sources
+cargo deny check advisories bans licenses sources
 ```
 
-Expected result: exit code 0 and `licenses ok` / `sources ok`.
+Expected result: exit code 0 and `advisories ok, bans ok, licenses ok, sources ok`.
+CI runs the same check (job `licenses`): known vulnerabilities (RustSec advisories)
+fail the build, duplicate crate versions only warn, and wildcard version
+requirements are denied except for path dependencies between workspace crates.
+
+## Minimum supported Rust version
+
+`rust-version` in the root `Cargo.toml` (1.95) is checked in CI by the `msrv` job
+with `cargo check --workspace --all-targets --locked` on that toolchain.
 
 ## Generating the bundled third-party license list
 
