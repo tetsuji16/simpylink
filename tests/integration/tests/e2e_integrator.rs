@@ -17,6 +17,12 @@ fn set(m: &mut Model, sid: u32, k: &str, v: &str) {
 fn integrator_initial_condition_and_unconnected_input() {
     let mut m = load_fixture("const_integrator");
     set(&mut m, 2, "InitialCondition", "[1 2]");
+    // A vector initial condition makes a vector integrator since #162 (#164 logs
+    // each element).
+    let r = simulate_model(&m).unwrap();
+    assert_close(&r.channels[0].values, &[1.0, 1.5, 2.0, 2.5, 3.0], 1e-9);
+    assert_close(&r.channels[1].values, &[2.0, 2.5, 3.0, 3.5, 4.0], 1e-9);
+    set(&mut m, 2, "InitialCondition", "[1 x]");
     assert!(simulate_model(&m).unwrap_err().contains("E_INVALID_PARAM"));
 
     let mut m = load_fixture("const_integrator");

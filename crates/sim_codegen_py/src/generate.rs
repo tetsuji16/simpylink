@@ -3,23 +3,42 @@ use crate::emit::{py_comment, py_float, py_matrix, py_str, py_vector, PyWriter};
 use crate::runtime::RUNTIME_FORMAT1;
 use crate::{CodegenError, CodegenOptions, GeneratedCode};
 use sim_ir::naming::script_file_name;
-use sim_ir::{IrBlock, IrBlockKind, LogicOp, MathOp, RelOp, SignalId, SimIr, SqrtOp, TrigOp};
+use sim_ir::{
+    DtcConv, IrBlock, IrBlockKind, LogicOp, MathOp, RelOp, SignalId, SimIr, SqrtOp, TrigOp,
+};
 use std::collections::BTreeMap;
 
 type R<T> = Result<T, CodegenError>;
 
 struct Ctx<'a> {
     names: BTreeMap<SignalId, &'a str>,
+    widths: BTreeMap<SignalId, usize>,
 }
 
 impl Ctx<'_> {
+    /// Width of input `i` (1 when unconnected).
+    fn in_w(&self, b: &IrBlock, i: usize) -> usize {
+        b.inputs
+            .get(i)
+            .copied()
+            .flatten()
+            .and_then(|s| self.widths.get(&s).copied())
+            .unwrap_or(1)
+    }
+    /// True when the block's output or any input is a vector (#162).
+    fn is_vector(&self, b: &IrBlock) -> bool {
+        b.width > 1 || (0..b.inputs.len()).any(|i| self.in_w(b, i) > 1)
+    }
     /// Input variable (or 0.0) inside compute_outputs.
     fn u(&self, b: &IrBlock, i: usize) -> String {
         b.inputs
             .get(i)
             .copied()
             .flatten()
-            .map(|s| self.names[&s].to_string())
+            .and_then(|s| self.names.get(&s))
+            .map(|n| n.to_string())
+            // `generate` checked that every input signal is declared, so only an
+            // unconnected input (`None`) reaches this default.
             .unwrap_or_else(|| "0.0".into())
     }
     /// Input as y["..."] (or 0.0) in derivatives/updates.
@@ -28,7 +47,9 @@ impl Ctx<'_> {
             .get(i)
             .copied()
             .flatten()
-            .map(|s| format!("y[\"{}\"]", self.names[&s]))
+            .and_then(|s| self.names.get(&s))
+            .map(|n| format!("y[\"{n}\"]"))
+            // See `u`: declared-ness was checked up front.
             .unwrap_or_else(|| "0.0".into())
     }
 }
@@ -38,6 +59,8 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
     let mut items: Vec<(&str, String)> = vec![];
     match &b.kind {
         IrBlockKind::Constant { value } => items.push(("VALUE", py_float(*value)?)),
+        IrBlockKind::ConstantVector { values } => items.push(("VALUE", py_vector(values)?)),
+        IrBlockKind::GainVector { gains } => items.push(("GAIN", py_vector(gains)?)),
         IrBlockKind::Step {
             time,
             before,
@@ -58,7 +81,9 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
             items.push(("LOWER_VALUE", py_float(*lower)?));
             items.push(("UPPER_VALUE", py_float(*upper)?));
         }
-        IrBlockKind::Integrator { x0 } => items.push(("INITIAL_CONDITION", py_float(*x0)?)),
+        IrBlockKind::Integrator { x0, x0_vec } => {
+            items.push(("INITIAL_CONDITION", initial_condition(*x0, x0_vec)?))
+        }
         IrBlockKind::TransferFcn { a, b: bv, c, d } => {
             if a.rows > 0 {
                 items.push(("A", py_matrix(a)?));
@@ -76,13 +101,13 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
             items.push(("D", py_float(*d)?));
             items.push(("X0", py_vector(x0)?));
         }
-        IrBlockKind::UnitDelay { x0 } => {
-            items.push(("INITIAL_CONDITION", py_float(*x0)?));
+        IrBlockKind::UnitDelay { x0, x0_vec } => {
+            items.push(("INITIAL_CONDITION", initial_condition(*x0, x0_vec)?));
             items.push(("SAMPLE_TIME", period(b)?));
         }
-        IrBlockKind::DiscreteIntegrator { gain, x0 } => {
+        IrBlockKind::DiscreteIntegrator { gain, x0, x0_vec } => {
             items.push(("GAIN_VALUE", py_float(*gain)?));
-            items.push(("INITIAL_CONDITION", py_float(*x0)?));
+            items.push(("INITIAL_CONDITION", initial_condition(*x0, x0_vec)?));
             items.push(("SAMPLE_TIME", period(b)?));
         }
         IrBlockKind::Pid { p, i, d, n } => {
@@ -108,6 +133,38 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
             items.push(("FREQUENCY", py_float(*frequency)?));
             items.push(("PHASE", py_float(*phase)?));
         }
+        IrBlockKind::Pulse {
+            amplitude,
+            period,
+            width_frac,
+            delay,
+        } => {
+            items.push(("AMPLITUDE", py_float(*amplitude)?));
+            items.push(("PERIOD", py_float(*period)?));
+            items.push(("WIDTH", py_float(*width_frac)?));
+            items.push(("DELAY", py_float(*delay)?));
+        }
+        IrBlockKind::Delay { x0, .. } => items.push(("INITIAL_CONDITION", py_float(*x0)?)),
+        IrBlockKind::DiscreteTransferFcn { a, b: bv, c, d, x0 } => {
+            if a.rows > 0 {
+                items.push(("A", py_matrix(a)?));
+                items.push(("B", py_vector(bv)?));
+                items.push(("C", py_vector(c)?));
+            }
+            items.push(("D", py_float(*d)?));
+            if a.rows > 0 {
+                items.push(("X0", py_vector(x0)?));
+            }
+        }
+        IrBlockKind::Lookup1D { bp, table, .. } => {
+            items.push(("BP", py_list(bp)?));
+            items.push(("TABLE", py_list(table)?));
+        }
+        IrBlockKind::Ramp { slope, start, x0 } => {
+            items.push(("SLOPE", py_float(*slope)?));
+            items.push(("START", py_float(*start)?));
+            items.push(("X0", py_float(*x0)?));
+        }
         _ => {}
     }
     if items.is_empty() {
@@ -120,6 +177,224 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
     Ok(())
 }
 
+/// A scalar initial condition as a float, a vector one as an array (#162).
+fn initial_condition(x0: f64, x0_vec: &Option<Vec<f64>>) -> R<String> {
+    match x0_vec {
+        Some(v) => py_vector(v),
+        None => py_float(x0),
+    }
+}
+
+/// Initial state entries of an element-wise state block (#162).
+fn initial_entries(b: &IrBlock, vb: &str) -> Vec<String> {
+    if b.kind.initial_width() > 1 {
+        vec![format!("*{vb}_INITIAL_CONDITION")]
+    } else {
+        std::iter::repeat_n(format!("{vb}_INITIAL_CONDITION"), b.width.max(1)).collect()
+    }
+}
+
+/// Output expression for a block with vector signals (#162), or none when the
+/// scalar expression already works element-wise through NumPy broadcasting.
+fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
+    let vb = b.var_base.to_uppercase();
+    let unsupported = || CodegenError::UnsupportedBlock {
+        name: b.name.clone(),
+        block_type: b.block_type.clone(),
+    };
+    let slice = |r: &Option<std::ops::Range<usize>>, arr: &str| -> R<String> {
+        r.as_ref()
+            .map(|r| format!("{arr}[{}:{}].copy()", r.start, r.end))
+            .ok_or_else(|| CodegenError::Internal(format!("'{}' has no state", b.name)))
+    };
+    Ok(match &b.kind {
+        IrBlockKind::ConstantVector { .. } => Some(format!("{vb}_VALUE")),
+        IrBlockKind::GainVector { .. } => Some(format!("{vb}_GAIN * {}", c.u(b, 0))),
+        IrBlockKind::Gain { .. } | IrBlockKind::Bias { .. } => None,
+        IrBlockKind::Sum { signs } if signs.len() == 1 => {
+            let s = format!("float(np.sum({}))", c.u(b, 0));
+            Some(if signs[0] > 0 { s } else { format!("-{s}") })
+        }
+        IrBlockKind::Product { ops } if ops.len() == 1 => {
+            let s = format!("float(np.prod({}))", c.u(b, 0));
+            Some(if ops[0] == '*' {
+                s
+            } else {
+                format!("1.0 / {s}")
+            })
+        }
+        IrBlockKind::Sum { .. } | IrBlockKind::Product { .. } => None,
+        IrBlockKind::Abs => Some(format!("np.abs({})", c.u(b, 0))),
+        IrBlockKind::Saturate { .. } => Some(format!(
+            "np.clip({}, {vb}_LOWER_LIMIT, {vb}_UPPER_LIMIT)",
+            c.u(b, 0)
+        )),
+        IrBlockKind::Switch { criteria, .. } => {
+            let cond = match criteria {
+                0 => format!("{} >= {vb}_THRESHOLD", c.u(b, 1)),
+                1 => format!("{} > {vb}_THRESHOLD", c.u(b, 1)),
+                _ => format!("{} != 0.0", c.u(b, 1)),
+            };
+            Some(format!("np.where({cond}, {}, {})", c.u(b, 0), c.u(b, 2)))
+        }
+        IrBlockKind::Integrator { .. } => Some(slice(&b.cont_state, "x")?),
+        IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => {
+            Some(slice(&b.disc_state, "d")?)
+        }
+        IrBlockKind::Scope
+        | IrBlockKind::Display
+        | IrBlockKind::ToWorkspace { .. }
+        | IrBlockKind::Terminator
+        | IrBlockKind::Outport { .. } => None,
+        _ => return Err(unsupported()),
+    })
+}
+
+/// Mux output (#163): the inputs joined into one array, a scalar when it has one element.
+fn mux_expr(c: &Ctx, b: &IrBlock, widths: &[usize]) -> String {
+    if b.width <= 1 && widths.len() <= 1 {
+        return c.u(b, 0);
+    }
+    let parts: Vec<String> = widths
+        .iter()
+        .enumerate()
+        .map(|(i, w)| match b.inputs.get(i).copied().flatten() {
+            Some(_) => format!("np.atleast_1d({})", c.u(b, i)),
+            None => format!("np.zeros({w})"),
+        })
+        .collect();
+    format!("np.concatenate([{}])", parts.join(", "))
+}
+
+/// Demux outputs (#163): one expression per output, slicing input 1.
+fn demux_exprs(c: &Ctx, b: &IrBlock, widths: &[usize]) -> Vec<String> {
+    let u = c.u(b, 0);
+    if c.in_w(b, 0) <= 1 {
+        return widths.iter().map(|_| u.clone()).collect();
+    }
+    let mut start = 0;
+    widths
+        .iter()
+        .map(|w| {
+            let e = if *w <= 1 {
+                format!("float({u}[{start}])")
+            } else {
+                format!("{u}[{start}:{}].copy()", start + w)
+            };
+            start += w;
+            e
+        })
+        .collect()
+}
+
+/// Writes `zero_crossing_signals` (#165): one quantity per zero crossing, whose sign
+/// changes the solver locates.
+fn zero_crossing_signals(w: &mut PyWriter, c: &Ctx, ir: &SimIr, zoh: bool) -> R<()> {
+    w.line("def zero_crossing_signals(t, x, d, t_seg):");
+    w.indent();
+    w.line(
+        "\"\"\"Return the zero-crossing quantities (sign changes are located by the solver).\"\"\"",
+    );
+    w.line(if zoh {
+        "y = _compute_outputs(t, x, d, t_seg, False)"
+    } else {
+        "y = compute_outputs(t, x, d, t_seg)"
+    });
+    w.line("return [");
+    for zc in &ir.zero_crossings {
+        let b = ir
+            .blocks
+            .iter()
+            .find(|b| b.sid == zc.block_sid)
+            .ok_or_else(|| {
+                CodegenError::Internal(format!("zero crossing of unknown block {:?}", zc.block_sid))
+            })?;
+        let vb = b.var_base.to_uppercase();
+        let expr = match (&b.kind, zc.index) {
+            (IrBlockKind::Saturate { .. }, 0) => format!("{} - {vb}_UPPER_LIMIT", c.uy(b, 0)),
+            (IrBlockKind::Saturate { .. }, _) => format!("{} - {vb}_LOWER_LIMIT", c.uy(b, 0)),
+            (
+                IrBlockKind::Switch {
+                    criteria: 0 | 1, ..
+                },
+                _,
+            ) => {
+                format!("{} - {vb}_THRESHOLD", c.uy(b, 1))
+            }
+            (IrBlockKind::Switch { .. }, _) | (IrBlockKind::Abs, _) => {
+                let i = usize::from(matches!(b.kind, IrBlockKind::Switch { .. }));
+                c.uy(b, i)
+            }
+            _ => {
+                return Err(CodegenError::Internal(format!(
+                    "'{}' has no zero crossing {}",
+                    b.name, zc.index
+                )))
+            }
+        };
+        w.line(&format!(
+            "    {expr},  # {} (SID {})",
+            py_comment(&b.name),
+            b.sid.0
+        ));
+    }
+    w.line("]");
+    w.dedent();
+    w.blank();
+    w.blank();
+    Ok(())
+}
+
+/// Integer conversion of Data Type Conversion (#172), emitted only when used.
+const TO_INT_HELPER: &str = r#"def _to_int(v, bits, signed, mode, saturate):
+    """Round v to an integer type of the given width; the result stays a float."""
+    lo = -(2 ** (bits - 1)) if signed else 0
+    hi = lo + 2 ** bits - 1
+    if math.isnan(v):
+        return 0.0
+    if math.isinf(v):
+        return float(hi if v > 0 else lo)
+    if mode == "floor":
+        r = math.floor(v)
+    elif mode == "ceiling":
+        r = math.ceil(v)
+    elif mode == "nearest":
+        r = math.floor(v + 0.5)
+    elif mode == "round":
+        r = math.copysign(math.floor(abs(v) + 0.5), v)
+    elif mode == "convergent":
+        r = round(v)
+    else:
+        r = math.trunc(v)
+    if saturate:
+        return float(min(max(r, lo), hi))
+    return float((r - lo) % (2 ** bits) + lo)"#;
+
+/// 1-D table lookup of Lookup_n-D (#173), emitted only when used.
+const LOOKUP1D_HELPER: &str = r#"import bisect
+
+
+def _lookup1d(u, bp, table, interp, extrap):
+    """1-D table lookup with Simulink's interpolation and extrapolation rules."""
+    if u != u:
+        return math.nan
+    n = len(bp)
+    if u < bp[0] or u > bp[-1]:
+        if extrap == "linear" and interp == "linear":
+            i = 0 if u < bp[0] else n - 2
+            return table[i] + (u - bp[i]) * (table[i + 1] - table[i]) / (bp[i + 1] - bp[i])
+        return table[0] if u < bp[0] else table[-1]
+    if u == bp[-1]:
+        return table[-1]
+    i = bisect.bisect_right(bp, u) - 1
+    if interp == "flat":
+        return table[i]
+    if interp == "nearest":
+        return table[i + 1] if u >= (bp[i] + bp[i + 1]) / 2 else table[i]
+    if interp == "above":
+        return table[i] if u == bp[i] else table[i + 1]
+    return table[i] + (u - bp[i]) * (table[i + 1] - table[i]) / (bp[i + 1] - bp[i])"#;
+
 fn period(b: &IrBlock) -> R<String> {
     match b.sample_time {
         sim_ir::SampleTime::Discrete { period, .. } => py_float(period),
@@ -128,8 +403,15 @@ fn period(b: &IrBlock) -> R<String> {
 }
 
 /// Builds a block's Python output expression, or none for blocks without outputs.
-/// Builds the scalar output expression, or no expression for state-only blocks.
 fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
+    if let IrBlockKind::Mux { widths } = &b.kind {
+        return Ok(Some(mux_expr(c, b, widths)));
+    }
+    if c.is_vector(b) {
+        if let Some(e) = vector_expr(c, b)? {
+            return Ok(Some(e));
+        }
+    }
     let vb = b.var_base.to_uppercase();
     let s0 = b.cont_state.as_ref().map(|r| r.start).unwrap_or(0);
     let range = b
@@ -276,6 +558,9 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => {
             format!("d[{d0}]")
         }
+        // Integral-only PID has no direct feedthrough (#205): its input may not be
+        // computed yet, so the output must not mention it.
+        IrBlockKind::Pid { p, d, .. } if *p == 0.0 && *d == 0.0 => format!("x[{s0}]"),
         IrBlockKind::Pid { .. } => {
             let u = c.u(b, 0);
             format!(
@@ -287,6 +572,13 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
             format!("{vb}_AMPLITUDE * math.sin({vb}_FREQUENCY * t + {vb}_PHASE) + {vb}_BIAS")
         }
         IrBlockKind::Clock => "t".into(),
+        // Piecewise in time: evaluated at the interval start like Step (#171).
+        IrBlockKind::Pulse { .. } => format!(
+            "{vb}_AMPLITUDE if _pulse_high(t_seg, {vb}_DELAY, {vb}_PERIOD, {vb}_WIDTH) else 0.0"
+        ),
+        IrBlockKind::Ramp { .. } => {
+            format!("{vb}_X0 + {vb}_SLOPE * (t - {vb}_START) if t >= {vb}_START else {vb}_X0")
+        }
         IrBlockKind::ZeroOrderHold => match b.sample_time {
             // The runtime samples d before integrating the interval. Only major
             // outputs may pass the input through; solver stages use that hold,
@@ -297,10 +589,53 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
             ),
             _ => c.u(b, 0),
         },
-        IrBlockKind::Scope | IrBlockKind::Terminator | IrBlockKind::Outport { .. } => {
-            return Ok(None)
+        IrBlockKind::Scope
+        | IrBlockKind::Display
+        | IrBlockKind::ToWorkspace { .. }
+        | IrBlockKind::Terminator
+        | IrBlockKind::Outport { .. } => return Ok(None),
+        IrBlockKind::Delay { n: 0, .. } => c.u(b, 0),
+        IrBlockKind::Delay { .. } => format!("d[{d0}]"),
+        IrBlockKind::DiscreteTransferFcn { a, d, .. } => {
+            let dr = b
+                .disc_state
+                .as_ref()
+                .map(|r| format!("{}:{}", r.start, r.end))
+                .unwrap_or_default();
+            if a.rows == 0 {
+                format!("{vb}_D * {}", c.u(b, 0))
+            } else if *d == 0.0 {
+                format!("float({vb}_C @ d[{dr}])")
+            } else {
+                format!("float({vb}_C @ d[{dr}]) + {vb}_D * {}", c.u(b, 0))
+            }
         }
-        // Vector code generation lands in #162.
+        IrBlockKind::Lookup1D { interp, extrap, .. } => format!(
+            "_lookup1d({}, {vb}_BP, {vb}_TABLE, \"{}\", \"{}\")",
+            c.u(b, 0),
+            interp.py_name(),
+            extrap.py_name()
+        ),
+        IrBlockKind::DataTypeConversion { conv } => {
+            let u = c.u(b, 0);
+            match conv {
+                DtcConv::PassThrough => u,
+                DtcConv::Boolean => format!("1.0 if {u} != 0.0 else 0.0"),
+                DtcConv::Int {
+                    bits,
+                    signed,
+                    round,
+                    saturate,
+                } => format!(
+                    "_to_int({u}, {bits}, {}, \"{}\", {})",
+                    if *signed { "True" } else { "False" },
+                    round.py_name(),
+                    if *saturate { "True" } else { "False" }
+                ),
+            }
+        }
+        // Vector constants and gains are handled by `vector_expr`, Mux by `mux_expr`
+        // and Demux by `demux_exprs`.
         IrBlockKind::ConstantVector { .. }
         | IrBlockKind::GainVector { .. }
         | IrBlockKind::Mux { .. }
@@ -313,10 +648,61 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
     }))
 }
 
+/// A plain Python list of floats, "[a, b]".
+fn py_list(v: &[f64]) -> R<String> {
+    let items: R<Vec<String>> = v.iter().map(|x| py_float(*x)).collect();
+    Ok(format!("[{}]", items?.join(", ")))
+}
+
+/// A scalar as a float, a matrix as a list of row lists.
+fn py_value(v: &sim_core::expr::Value) -> R<String> {
+    match v {
+        sim_core::expr::Value::Scalar(x) => py_float(*x),
+        sim_core::expr::Value::Matrix(m) => {
+            let rows: R<Vec<String>> = (0..m.rows)
+                .map(|r| {
+                    let cells: R<Vec<String>> =
+                        (0..m.cols).map(|c| py_float(m.get(r, c))).collect();
+                    Ok(format!("[{}]", cells?.join(", ")))
+                })
+                .collect();
+            Ok(format!("[{}]", rows?.join(", ")))
+        }
+    }
+}
+
 fn by_sid(ir: &SimIr) -> Vec<&IrBlock> {
     let mut v: Vec<&IrBlock> = ir.blocks.iter().collect();
     v.sort_by_key(|b| b.sid);
     v
+}
+
+/// Fails with [`CodegenError::Internal`] when a block or log refers to a signal that
+/// `ir.signals` does not declare.
+fn check_signals_declared(ir: &SimIr, names: &BTreeMap<SignalId, &str>) -> R<()> {
+    let refs = ir
+        .blocks
+        .iter()
+        .flat_map(|b| {
+            b.inputs
+                .iter()
+                .flatten()
+                .chain(b.outputs.iter())
+                .map(move |s| (s, b.name.as_str()))
+        })
+        .chain(
+            ir.logs
+                .iter()
+                .filter_map(|l| l.signal.as_ref().map(|s| (s, l.name.as_str()))),
+        );
+    for (s, owner) in refs {
+        if !names.contains_key(s) {
+            return Err(CodegenError::Internal(format!(
+                "signal {s:?} used by '{owner}' is not declared"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Generates the Python file.
@@ -326,7 +712,9 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         .iter()
         .map(|s| (s.id, s.var_name.as_str()))
         .collect();
-    let c = Ctx { names };
+    check_signals_declared(ir, &names)?;
+    let widths: BTreeMap<SignalId, usize> = ir.signals.iter().map(|s| (s.id, s.width)).collect();
+    let c = Ctx { names, widths };
     let file_name = script_file_name(&ir.model_name);
     let bar = format!("# {}", "-".repeat(75));
     let mut w = PyWriter::new();
@@ -382,6 +770,23 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         }
     ));
     w.blank();
+    if !ir.variables.is_empty() {
+        w.line(&bar);
+        w.line("# Model variables (evaluated by simpylink; informational, parameters below already use these values)");
+        w.line(&bar);
+        w.line("MODEL_VARIABLES = {");
+        for v in &ir.variables {
+            w.line(&format!(
+                "    {}: {},  # {} = {}",
+                py_str(&v.name),
+                py_value(&v.value)?,
+                py_comment(&v.name),
+                py_comment(&v.expr)
+            ));
+        }
+        w.line("}");
+        w.blank();
+    }
     w.line(&bar);
     w.line("# Block parameters");
     w.line(&bar);
@@ -399,16 +804,22 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     for b in &sorted {
         let vb = b.var_base.to_uppercase();
         match &b.kind {
-            IrBlockKind::Integrator { .. } => x0.push(format!("{vb}_INITIAL_CONDITION")),
+            IrBlockKind::Integrator { .. } => x0.extend(initial_entries(b, &vb)),
             IrBlockKind::TransferFcn { a, .. } => {
                 x0.extend(std::iter::repeat_n("0.0".to_string(), a.rows))
             }
             IrBlockKind::StateSpace { a, .. } if a.rows > 0 => x0.push(format!("*{vb}_X0")),
             IrBlockKind::Pid { .. } => x0.extend(["0.0".to_string(), "0.0".to_string()]),
             IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => {
-                d0.push(format!("{vb}_INITIAL_CONDITION"))
+                d0.extend(initial_entries(b, &vb))
             }
             IrBlockKind::ZeroOrderHold if b.disc_state.is_some() => d0.push("0.0".to_string()),
+            IrBlockKind::Delay { n, .. } => {
+                d0.extend(std::iter::repeat_n(format!("{vb}_INITIAL_CONDITION"), *n))
+            }
+            IrBlockKind::DiscreteTransferFcn { a, .. } if a.rows > 0 => {
+                d0.push(format!("*{vb}_X0"))
+            }
             _ => {}
         }
     }
@@ -423,13 +834,19 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.line(&format!("DISCRETE_RATES = [{}]", rates?.join(", ")));
     let bps: R<Vec<String>> = ir.breakpoints.iter().map(|v| py_float(*v)).collect();
     w.line(&format!("BREAKPOINTS = [{}]", bps?.join(", ")));
+    w.line(&format!("NUM_ZERO_CROSSINGS = {}", ir.zero_crossings.len()));
     if ir.logs.is_empty() {
         w.line("LOG_CHANNELS = []");
     } else {
         w.line("LOG_CHANNELS = [");
         for l in &ir.logs {
+            // Scalar channels keep the format without an element key (#164).
+            let element = l
+                .element
+                .map(|k| format!(", \"element\": {k}"))
+                .unwrap_or_default();
             w.line(&format!(
-                "    {{\"name\": {}, \"block_sid\": {}, \"port\": {}}},",
+                "    {{\"name\": {}, \"block_sid\": {}, \"port\": {}{element}}},",
                 py_str(&l.name),
                 l.block_sid.0,
                 l.port
@@ -453,6 +870,50 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.blank();
         w.blank();
     }
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, IrBlockKind::Pulse { .. }))
+    {
+        w.line("def _pulse_high(t, delay, period, width):");
+        w.indent();
+        w.line("\"\"\"True while a time-based pulse is high at t (edges within the time tolerance).\"\"\"");
+        w.line("tol = _time_tolerance()");
+        w.line("if t < delay - tol:");
+        w.line("    return False");
+        w.line("phase = (t - delay) % period");
+        w.line("if period - phase <= tol:");
+        w.line("    phase = 0.0");
+        w.line("return phase < period * width - tol");
+        w.dedent();
+        w.blank();
+        w.blank();
+    }
+    if ir.blocks.iter().any(|b| {
+        matches!(
+            b.kind,
+            IrBlockKind::DataTypeConversion {
+                conv: DtcConv::Int { .. }
+            }
+        )
+    }) {
+        for line in TO_INT_HELPER.lines() {
+            w.line(line);
+        }
+        w.blank();
+        w.blank();
+    }
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, IrBlockKind::Lookup1D { .. }))
+    {
+        for line in LOOKUP1D_HELPER.lines() {
+            w.line(line);
+        }
+        w.blank();
+        w.blank();
+    }
     // compute_outputs
     w.line("def compute_outputs(t, x, d, t_seg):");
     w.indent();
@@ -468,13 +929,27 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     }
     let mut assigned = vec![];
     for b in &ir.blocks {
+        if let IrBlockKind::Demux { widths } = &b.kind {
+            w.line(&format!("# {} (SID {})", py_comment(&b.name), b.sid.0));
+            for (out, expr) in b.outputs.iter().zip(demux_exprs(&c, b, widths)) {
+                let var = *c.names.get(out).ok_or_else(|| {
+                    CodegenError::Internal(format!("signal {out:?} is not declared"))
+                })?;
+                w.line(&format!("{var} = {expr}"));
+                assigned.push(var);
+            }
+            continue;
+        }
         let Some(expr) = output_expr(&c, b)? else {
             continue;
         };
         let Some(out) = b.outputs.first() else {
             continue;
         };
-        let var = c.names[out];
+        let var = *c
+            .names
+            .get(out)
+            .ok_or_else(|| CodegenError::Internal(format!("signal {out:?} is not declared")))?;
         w.line(&format!("# {} (SID {})", py_comment(&b.name), b.sid.0));
         w.line(&format!("{var} = {expr}"));
         assigned.push(var);
@@ -506,6 +981,9 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         let Some(r) = &b.cont_state else { continue };
         w.line(&format!("# {} (SID {})", py_comment(&b.name), b.sid.0));
         match &b.kind {
+            IrBlockKind::Integrator { .. } if r.len() > 1 => {
+                w.line(&format!("dx[{}:{}] = {}", r.start, r.end, c.uy(b, 0)))
+            }
             IrBlockKind::Integrator { .. } => w.line(&format!("dx[{}] = {}", r.start, c.uy(b, 0))),
             IrBlockKind::TransferFcn { .. } | IrBlockKind::StateSpace { .. } => w.line(&format!(
                 "dx[{0}:{1}] = {vb}_A @ x[{0}:{1}] + {vb}_B * {2}",
@@ -528,6 +1006,9 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.dedent();
     w.blank();
     w.blank();
+    if !ir.zero_crossings.is_empty() {
+        zero_crossing_signals(&mut w, &c, ir, has_discrete_zoh)?;
+    }
     // update_discrete_states
     w.line("def update_discrete_states(t, x, d, y, hits):");
     w.indent();
@@ -545,14 +1026,36 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
             py_comment(&b.name),
             b.sid.0
         ));
+        // Element-wise states use a slice (#162); a single state keeps `d[i]`.
+        let ix = if r.len() > 1 {
+            format!("{}:{}", r.start, r.end)
+        } else {
+            r.start.to_string()
+        };
         match &b.kind {
-            IrBlockKind::UnitDelay { .. } => {
-                w.line(&format!("d_next[{}] = {}", r.start, c.uy(b, 0)))
-            }
+            IrBlockKind::UnitDelay { .. } => w.line(&format!("d_next[{ix}] = {}", c.uy(b, 0))),
             IrBlockKind::ZeroOrderHold => w.line(&format!("d_next[{}] = {}", r.start, c.uy(b, 0))),
             IrBlockKind::DiscreteIntegrator { .. } => w.line(&format!(
-                "d_next[{0}] = d[{0}] + {vb}_GAIN_VALUE * {vb}_SAMPLE_TIME * {1}",
+                "d_next[{ix}] = d[{ix}] + {vb}_GAIN_VALUE * {vb}_SAMPLE_TIME * {}",
+                c.uy(b, 0)
+            )),
+            // Shift the delay line by one sample (#174).
+            IrBlockKind::Delay { .. } => {
+                let last = r.end - 1;
+                if r.len() > 1 {
+                    w.line(&format!(
+                        "d_next[{}:{last}] = d[{}:{}]",
+                        r.start,
+                        r.start + 1,
+                        r.end
+                    ));
+                }
+                w.line(&format!("d_next[{last}] = {}", c.uy(b, 0)));
+            }
+            IrBlockKind::DiscreteTransferFcn { .. } => w.line(&format!(
+                "d_next[{0}:{1}] = {vb}_A @ d[{0}:{1}] + {vb}_B * {2}",
                 r.start,
+                r.end,
                 c.uy(b, 0)
             )),
             _ => {}
@@ -572,7 +1075,17 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.line("return [");
         for l in &ir.logs {
             match l.signal {
-                Some(s) => w.line(&format!("    y[\"{}\"],", c.names[&s])),
+                Some(s) => {
+                    let n = c.names.get(&s).ok_or_else(|| {
+                        CodegenError::Internal(format!("signal {s:?} is not declared"))
+                    })?;
+                    match l.element {
+                        Some(k) => {
+                            w.line(&format!("    float(y[\"{n}\"][{}]),", k.saturating_sub(1)))
+                        }
+                        None => w.line(&format!("    y[\"{n}\"],")),
+                    }
+                }
                 None => w.line("    0.0,"),
             }
         }

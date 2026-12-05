@@ -476,3 +476,39 @@ fn j04_ctrl_plus_at_max_zoom_does_not_exceed_limit() {
     assert!(feed(&mut c, &model, vec![key(CanvasKey::Plus, ctrl())]).is_empty());
     assert_eq!(c.view.zoom, ViewTransform::MAX_ZOOM);
 }
+
+#[test]
+fn ctrl_shift_x_and_y_comment_selected_blocks() {
+    let mut model = fx("step_gain_scope");
+    let mut c = new_controller();
+    c.selection.blocks.insert(BlockId(2));
+    let set = |v: Option<&str>, label: &str| {
+        vec![CanvasAction::Execute(Command::Batch {
+            label: label.into(),
+            commands: vec![Command::SetParams {
+                path: SystemPath::root(),
+                block: BlockId(2),
+                params: vec![("Commented".into(), v.map(str::to_string))],
+            }],
+        })]
+    };
+    assert_eq!(
+        feed(&mut c, &model, vec![key(CanvasKey::X, ctrl_shift())]),
+        set(Some("on"), "Comment Out")
+    );
+    assert_eq!(
+        feed(&mut c, &model, vec![key(CanvasKey::Y, ctrl_shift())]),
+        set(Some("through"), "Comment Out")
+    );
+    model.root.blocks[1]
+        .params
+        .insert("Commented".into(), "on".into());
+    assert_eq!(model.root.blocks[1].commented(), Commented::Out);
+    assert_eq!(
+        feed(&mut c, &model, vec![key(CanvasKey::X, ctrl_shift())]),
+        set(None, "Uncomment")
+    );
+    // Nothing selected: no command.
+    c.selection.blocks.clear();
+    assert!(feed(&mut c, &model, vec![key(CanvasKey::X, ctrl_shift())]).is_empty());
+}

@@ -7,13 +7,17 @@ use crate::model::{Block, Branch, Line, Model, Orientation, PortRef, System, Tap
 use crate::path::SystemPath;
 use std::collections::{BTreeMap, BTreeSet};
 
+const ID_SPACE: &str = "no free block or line id left";
+
 fn lines_from_pairs(src: PortRef, dsts: &[PortRef], id: LineId) -> Line {
     Line {
         id,
         src,
         points: vec![],
         dst: dsts.first().copied(),
-        branches: dsts[1..]
+        branches: dsts
+            .get(1..)
+            .unwrap_or_default()
             .iter()
             .map(|d| Branch {
                 tap: TapPoint { segment: 0, t: 0.5 },
@@ -26,8 +30,8 @@ fn lines_from_pairs(src: PortRef, dsts: &[PortRef], id: LineId) -> Line {
     }
 }
 
-fn port_block(kind: &str, sid: u32, n: usize, at: Point) -> Block {
-    let s = spec(kind).expect("Inport/Outport registered");
+fn port_block(kind: &str, sid: u32, n: usize, at: Point) -> Result<Block, String> {
+    let s = spec(kind).ok_or_else(|| format!("block type {kind} is not registered"))?;
     let mut b = Block {
         sid: BlockId(sid),
         block_type: kind.into(),
@@ -39,7 +43,7 @@ fn port_block(kind: &str, sid: u32, n: usize, at: Point) -> Block {
     };
     fill_default_params(&mut b);
     b.params.insert("Port".into(), n.to_string());
-    b
+    Ok(b)
 }
 
 /// Builds the command that replaces `blocks` with a subsystem. Returns (command, subsystem sid).
@@ -89,9 +93,20 @@ pub fn create_subsystem_command(
         }
     }
     let ss_sid = model.next_sid;
-    let mut next_sid = ss_sid + 1;
     let n_in = in_from_out.len();
     let n_out = out_to_out.len();
+    // Every id handed out below must stay representable, including the next-id
+    // counter that follows the last one.
+    let n_new_blocks = u32::try_from(1 + n_in + n_out).map_err(|_| ID_SPACE)?;
+    ss_sid.checked_add(n_new_blocks).ok_or(ID_SPACE)?;
+    let n_new_lines =
+        u32::try_from(inside.len() + n_in + n_out + untouched_outer.len() + n_in + n_out)
+            .map_err(|_| ID_SPACE)?;
+    model
+        .next_line_id
+        .checked_add(n_new_lines)
+        .ok_or(ID_SPACE)?;
+    let mut next_sid = ss_sid + 1;
     let mut inner = System {
         blocks: inner_blocks,
         lines: vec![],
@@ -119,8 +134,8 @@ pub fn create_subsystem_command(
             next_sid,
             k + 1,
             Point::new(bbox.left - 80.0, bbox.top + 40.0 * k as f64),
-        );
-        next_sid += 1;
+        )?;
+        next_sid = next_sid.checked_add(1).ok_or(ID_SPACE)?;
         inner.lines.push(lines_from_pairs(
             PortRef {
                 block: ib.sid,
@@ -137,8 +152,8 @@ pub fn create_subsystem_command(
             next_sid,
             k + 1,
             Point::new(bbox.right + 60.0, bbox.top + 40.0 * k as f64),
-        );
-        next_sid += 1;
+        )?;
+        next_sid = next_sid.checked_add(1).ok_or(ID_SPACE)?;
         if !inside.contains_key(src) {
             inner.lines.push(lines_from_pairs(
                 *src,

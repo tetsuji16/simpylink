@@ -882,3 +882,23 @@ fn keys_zoom_pan() {
         matches!(&r[0], CanvasAction::Execute(Command::Batch { commands, .. }) if commands == &vec![Command::SetOrientation { path: SystemPath::root(), block: BlockId(2), orientation: Orientation::Down }])
     );
 }
+
+/// #216: routes are computed once per (revision, system) and match `all_paths`.
+#[test]
+fn route_cache_recomputes_only_on_revision_or_path_change() {
+    use sim_gui::canvas::route_cache::RouteCache;
+    let m = fx("step_gain_scope");
+    let root = SystemPath::root();
+    let mut c = RouteCache::new();
+    let first = c.routes(1, &root, &m.root).to_vec();
+    assert_eq!(first, all_paths(&m.root));
+    for _ in 0..10 {
+        c.routes(1, &root, &m.root);
+    }
+    assert_eq!(c.computations(), 1);
+    c.routes(2, &root, &m.root);
+    assert_eq!(c.computations(), 2);
+    let other = SystemPath(vec![BlockId(99)]);
+    c.routes(2, &other, &m.root);
+    assert_eq!(c.computations(), 3);
+}

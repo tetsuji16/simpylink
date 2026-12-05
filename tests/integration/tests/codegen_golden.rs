@@ -25,6 +25,8 @@ fn goldens() {
         "first_order_lag",
         "accumulator",
         "gain_constant",
+        "gain_variable",
+        "vector_gain_integrator",
     ] {
         let expected =
             std::fs::read_to_string(fixtures_dir().join("expected").join(format!("{name}.py")))
@@ -123,4 +125,62 @@ fn unconnected_input_reads_zero() {
     let ir = sim_ir::compile(&m).unwrap().ir;
     let src = generate(&ir, &CodegenOptions::default()).unwrap().source;
     assert!(src.contains("    sum_3 = constant_1 - 0.0\n"));
+}
+
+/// #204: an IR that refers to an undeclared signal is reported, not a panic.
+#[test]
+fn undeclared_signal_is_an_internal_error() {
+    let mut ir = sim_ir::compile(&load_fixture("step_gain_scope"))
+        .unwrap_or_else(|f| panic!("{:?}", f.diagnostics))
+        .ir;
+    ir.signals.clear();
+    let err = generate(
+        &ir,
+        &CodegenOptions {
+            generator_version: "0.1.0".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, CodegenError::Internal(_)), "{err:?}");
+    assert!(err.to_string().starts_with("internal error: "));
+}
+
+/// #156: the Model variables section lists scalars and matrices in name order.
+#[test]
+fn model_variables_section() {
+    use sim_core::expr::{Matrix, Value};
+    let mut ir = sim_ir::compile(&load_fixture("step_gain_scope"))
+        .unwrap_or_else(|f| panic!("{:?}", f.diagnostics))
+        .ir;
+    ir.variables = vec![
+        sim_ir::IrVariable {
+            name: "M".into(),
+            expr: "[1 2; 3 4]".into(),
+            value: Value::Matrix(Matrix {
+                rows: 2,
+                cols: 2,
+                data: vec![1.0, 2.0, 3.0, 4.0],
+            }),
+        },
+        sim_ir::IrVariable {
+            name: "az.Umax".into(),
+            expr: "3/2".into(),
+            value: Value::Scalar(1.5),
+        },
+    ];
+    let src = generate(
+        &ir,
+        &CodegenOptions {
+            generator_version: "0.1.0".into(),
+        },
+    )
+    .unwrap()
+    .source;
+    let m = src
+        .find("    \"M\": [[1.0, 2.0], [3.0, 4.0]],  # M = [1 2; 3 4]\n")
+        .expect("M line");
+    let a = src
+        .find("    \"az.Umax\": 1.5,  # az.Umax = 3/2\n")
+        .expect("az.Umax line");
+    assert!(m < a);
 }

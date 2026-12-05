@@ -50,23 +50,22 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         d.sort_by_key(|x| x.severity != Severity::Error);
         Err(CompileFailure { diagnostics: d })
     };
+    // Reports a lookup that the compiler's own invariants guarantee to succeed.
+    let internal = |what: String| {
+        Diagnostic::error(
+            E_INTERNAL,
+            format!("internal error: {what}"),
+            Location::default(),
+        )
+    };
+    check_subsystems(&model.root, &SystemPath::root(), &mut diags);
     if has_errors(&diags) {
         return fail(diags);
     }
     // model variables (#94)
-    let ws = match Workspace::from_definitions(&model.variables) {
-        Ok(ws) => ws,
-        Err(errs) => {
-            for e in errs {
-                diags.push(Diagnostic::error(
-                    E_VARIABLE,
-                    e.to_string(),
-                    Location::default(),
-                ));
-            }
-            Workspace::new()
-        }
-    };
+    // `validate_model` above already reported variable errors (E_VARIABLE); continue
+    // with an empty workspace so parameters that use them fail to evaluate.
+    let ws = Workspace::from_definitions(&model.variables).unwrap_or_else(|_| Workspace::new());
     let flat = flat_blocks(model);
     // lower
     let mut lowered = BTreeMap::new();
@@ -97,6 +96,25 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
                 }
             }
         }
+        if fb.block.block_type == "DataTypeConversion" {
+            let dt = fb
+                .block
+                .params
+                .get("OutDataTypeStr")
+                .map(String::as_str)
+                .unwrap_or("");
+            if crate::lower::dtc_conv(dt, "", false).is_none() {
+                diags.push(Diagnostic::warning(
+                    W_DATA_TYPE_IGNORED,
+                    format!(
+                        "data type '{}' of '{}' is ignored; computing in double",
+                        dt.trim(),
+                        fb.block.name
+                    ),
+                    Location::block(&fb.path, fb.block.sid),
+                ));
+            }
+        }
         if fb.block.block_type == "Trigonometry"
             && fb
                 .block
@@ -120,6 +138,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     }
     let conn = build_connectivity(model);
     let (mut signals, sigmap) = allocate_signals(model, &conn);
+    let mut block_width: BTreeMap<BlockId, usize> = BTreeMap::new();
     // signal widths (#161)
     match propagate_widths(&conn, &lowered) {
         Ok(w) => {
@@ -176,14 +195,28 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
                     }
                 }
             }
-            // code generation for vectors lands in #162
-            if let Some(sig) = signals.iter().find(|s| s.width > 1) {
-                let (_, fb) = &lowered[&sig.source.block];
-                diags.push(Diagnostic::error(
-                    E_UNSUPPORTED_FEATURE,
-                    "vector signals are not supported in code generation yet",
-                    Location::block(&fb.path, sig.source.block),
-                ));
+            // Block widths (#162): the output width, or input 1's for sinks.
+            for (sid, (l, fb)) in lowered.iter() {
+                let width = w
+                    .get(&PortRef {
+                        block: *sid,
+                        port: 1,
+                    })
+                    .copied()
+                    .unwrap_or_else(|| input_width(*sid, 1));
+                block_width.insert(*sid, width);
+                let any_vector_input = (1..=conn.counts.get(sid).map_or(0, |c| c.inputs))
+                    .any(|p| input_width(*sid, p) > 1);
+                if (width > 1 || any_vector_input) && !vector_codegen(&l.kind) {
+                    diags.push(Diagnostic::error(
+                        E_UNSUPPORTED_FEATURE,
+                        format!(
+                            "vector signals through '{}' ({}) are not supported in code generation yet",
+                            fb.block.name, fb.block.block_type
+                        ),
+                        Location::block(&fb.path, *sid),
+                    ));
+                }
             }
         }
         Err(errs) => {
@@ -204,21 +237,31 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         Ok(o) => o,
         Err(loops) => {
             for lp in loops {
-                let fb = lowered[&lp[0]].1;
-                diags.push(Diagnostic::error(
-                    E_ALGEBRAIC_LOOP,
-                    loop_message(&lp, &names),
-                    Location::block(&fb.path, lp[0]),
-                ));
+                match lp
+                    .first()
+                    .and_then(|s| lowered.get(s).map(|(_, fb)| (*s, fb)))
+                {
+                    Some((first, fb)) => diags.push(Diagnostic::error(
+                        E_ALGEBRAIC_LOOP,
+                        loop_message(&lp, &names),
+                        Location::block(&fb.path, first),
+                    )),
+                    None => diags.push(internal(format!(
+                        "algebraic loop {lp:?} names a block that was not lowered"
+                    ))),
+                }
             }
             return fail(diags);
         }
     };
     // sample times
-    let st_inputs: Vec<StInput> = nodes
-        .iter()
-        .map(|sid| {
-            let (l, fb) = &lowered[sid];
+    let mut st_inputs: Vec<StInput> = Vec::with_capacity(nodes.len());
+    for sid in &nodes {
+        let Some((l, fb)) = lowered.get(sid) else {
+            diags.push(internal(format!("block {sid:?} was not lowered")));
+            return fail(diags);
+        };
+        st_inputs.push({
             let n_in = conn.counts.get(sid).map(|c| c.inputs).unwrap_or(0);
             let drivers = (1..=n_in)
                 .filter_map(|p| {
@@ -237,18 +280,20 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
                 needs_discrete: l.kind.needs_discrete(),
                 drivers,
             }
-        })
-        .collect();
+        });
+    }
     let resolved = match resolve_sample_times(&st_inputs) {
         Ok(r) => r,
         Err(errs) => {
             for (sid, msg) in errs {
-                let fb = lowered[&sid].1;
-                diags.push(Diagnostic::error(
-                    E_SAMPLE_TIME,
-                    msg,
-                    Location::block(&fb.path, sid),
-                ));
+                match lowered.get(&sid) {
+                    Some((_, fb)) => diags.push(Diagnostic::error(
+                        E_SAMPLE_TIME,
+                        msg,
+                        Location::block(&fb.path, sid),
+                    )),
+                    None => diags.push(internal(format!("block {sid:?} was not lowered"))),
+                }
             }
             return fail(diags);
         }
@@ -259,15 +304,27 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     let mut disc = BTreeMap::new();
     let (mut co, mut dof) = (0usize, 0usize);
     for sid in &nodes {
-        let k = &lowered[sid].0.kind;
-        let nc = k.num_cont_states();
+        let (Some((l, _)), Some(st)) = (lowered.get(sid), resolved.get(sid)) else {
+            diags.push(internal(format!(
+                "block {sid:?} has no lowered form or sample time"
+            )));
+            return fail(diags);
+        };
+        let k = &l.kind;
+        // Integrators, delays and holds keep one state per element (#162).
+        let per = if k.state_per_element() {
+            block_width.get(sid).copied().unwrap_or(1)
+        } else {
+            1
+        };
+        let nc = k.num_cont_states() * per;
         // A Zero-Order Hold only keeps a state when its resolved rate is discrete.
         let nd = if matches!(k, IrBlockKind::ZeroOrderHold)
-            && !matches!(resolved[sid], SampleTime::Discrete { .. })
+            && !matches!(st, SampleTime::Discrete { .. })
         {
             0
         } else {
-            k.num_disc_states()
+            k.num_disc_states() * per
         };
         if nc > 0 {
             cont.insert(*sid, co..co + nc);
@@ -325,7 +382,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             else {
                 continue;
             };
-            let fb = lowered[&sid].1;
+            let Some((_, fb)) = lowered.get(&sid) else {
+                diags.push(internal(format!("block {sid:?} was not lowered")));
+                continue;
+            };
             diags.push(Diagnostic::error(
                 E_SAMPLE_TIME,
                 format!(
@@ -343,7 +403,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     // blocks in execution order
     let mut blocks = vec![];
     for sid in &order {
-        let (l, fb) = &lowered[sid];
+        let Some((l, fb)) = lowered.get(sid) else {
+            diags.push(internal(format!("block {sid:?} was not lowered")));
+            return fail(diags);
+        };
         let c = conn
             .counts
             .get(sid)
@@ -372,7 +435,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
                     .copied()
             })
             .collect();
-        let st = resolved[sid];
+        let Some(&st) = resolved.get(sid) else {
+            diags.push(internal(format!("block {sid:?} has no sample time")));
+            return fail(diags);
+        };
         blocks.push(IrBlock {
             sid: *sid,
             name: fb.block.name.clone(),
@@ -389,23 +455,71 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             } else {
                 None
             },
+            width: block_width.get(sid).copied().unwrap_or(1),
         });
     }
     // breakpoints
     let cfg = &model.config;
     let mut bps: Vec<f64> = vec![];
     for sid in &nodes {
-        if let IrBlockKind::Step { time, .. } = lowered[sid].0.kind {
-            if time.is_finite()
-                && time > cfg.start_time
-                && time <= cfg.stop_time
-                && !bps.iter().any(|b| (b - time).abs() <= 1e-12)
-            {
+        let Some((l, _)) = lowered.get(sid) else {
+            diags.push(internal(format!("block {sid:?} was not lowered")));
+            return fail(diags);
+        };
+        let mut add = |time: f64| {
+            if time.is_finite() && time > cfg.start_time && time <= cfg.stop_time {
                 bps.push(time);
             }
+        };
+        match l.kind {
+            IrBlockKind::Step { time, .. } => add(time),
+            IrBlockKind::Ramp { start, .. } => add(start),
+            // Rising and falling edges of each period (#171).
+            IrBlockKind::Pulse {
+                period,
+                width_frac,
+                delay,
+                ..
+            } => {
+                let mut edges = 0usize;
+                // Start at the period that contains the start time.
+                let mut k = if delay < cfg.start_time {
+                    ((cfg.start_time - delay) / period).floor() as u64
+                } else {
+                    0
+                };
+                loop {
+                    let rise = delay + k as f64 * period;
+                    if rise > cfg.stop_time {
+                        break;
+                    }
+                    for time in [rise, rise + period * width_frac] {
+                        if time > cfg.start_time && time <= cfg.stop_time {
+                            edges += 1;
+                            add(time);
+                        }
+                    }
+                    if edges > MAX_PULSE_EDGES {
+                        let loc = lowered
+                            .get(sid)
+                            .map(|(_, fb)| Location::block(&fb.path, *sid))
+                            .unwrap_or_default();
+                        diags.push(Diagnostic::error(
+                            E_UNSUPPORTED_FEATURE,
+                            "too many pulse edges; increase the period or shorten the simulation",
+                            loc,
+                        ));
+                        return fail(diags);
+                    }
+                    k += 1;
+                }
+            }
+            _ => {}
         }
     }
     bps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    // Times closer than 1e-12 to the previous kept one are the same breakpoint.
+    bps.dedup_by(|later, kept| (*later - *kept).abs() <= 1e-12);
     // logs
     let by_sid: BTreeMap<BlockId, &IrBlock> = blocks.iter().map(|b| (b.sid, b)).collect();
     // Block names are only unique inside one system, so a channel inside a subsystem
@@ -422,17 +536,54 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     };
     let mut logs = vec![];
     for sid in &nodes {
-        let b = by_sid[sid];
+        let Some(&b) = by_sid.get(sid) else {
+            diags.push(internal(format!("block {sid:?} has no IR block")));
+            return fail(diags);
+        };
         if b.kind == IrBlockKind::Scope {
             for (i, s) in b.inputs.iter().enumerate() {
-                logs.push(IrLog {
-                    name: log_name_at(parent_names(sid), &b.name, Some(i as u32 + 1)),
-                    block_sid: *sid,
-                    port: i as u32 + 1,
-                    signal: *s,
-                });
+                push_logs(
+                    &mut logs,
+                    IrLog {
+                        name: log_name_at(parent_names(sid), &b.name, Some(i as u32 + 1)),
+                        block_sid: *sid,
+                        port: i as u32 + 1,
+                        signal: *s,
+                        element: None,
+                    },
+                    &signals,
+                );
             }
         }
+    }
+    // Display and To Workspace channels come after every Scope, in SID order (#172).
+    let mut sinks: Vec<IrLog> = vec![];
+    for sid in &nodes {
+        let Some(&b) = by_sid.get(sid) else {
+            continue;
+        };
+        let name = match &b.kind {
+            IrBlockKind::Display => log_name_at(parent_names(sid), &b.name, None),
+            IrBlockKind::ToWorkspace { variable } => variable.clone(),
+            _ => continue,
+        };
+        sinks.push(IrLog {
+            name,
+            block_sid: *sid,
+            port: 1,
+            signal: b.inputs.first().copied().flatten(),
+            element: None,
+        });
+    }
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for l in logs.iter().chain(sinks.iter()) {
+        *counts.entry(l.name.clone()).or_default() += 1;
+    }
+    for mut l in sinks {
+        if counts.get(&l.name).copied().unwrap_or(0) > 1 {
+            l.name = format!("{} (SID {})", l.name, l.block_sid.0);
+        }
+        push_logs(&mut logs, l, &signals);
     }
     let mut outs: Vec<(u32, BlockId)> = blocks
         .iter()
@@ -446,15 +597,38 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         .collect();
     outs.sort();
     for (_, sid) in outs {
-        let b = by_sid[&sid];
-        logs.push(IrLog {
-            name: log_name_at(parent_names(&sid), &b.name, None),
-            block_sid: sid,
-            port: 1,
-            signal: b.inputs.first().copied().flatten(),
-        });
+        let Some(&b) = by_sid.get(&sid) else {
+            diags.push(internal(format!("outport {sid:?} has no IR block")));
+            return fail(diags);
+        };
+        push_logs(
+            &mut logs,
+            IrLog {
+                name: log_name_at(parent_names(&sid), &b.name, None),
+                block_sid: sid,
+                port: 1,
+                signal: b.inputs.first().copied().flatten(),
+                element: None,
+            },
+            &signals,
+        );
     }
     make_channel_names_unique(&mut logs, &mut diags);
+    // Zero crossings (#165): scalar continuous blocks, variable-step solvers only.
+    let zero_crossings: Vec<IrZeroCrossing> = if cfg.zero_crossing && !cfg.solver.is_fixed_step() {
+        blocks
+            .iter()
+            .filter(|b| b.sample_time == SampleTime::Continuous && b.width <= 1)
+            .flat_map(|b| {
+                (0..b.kind.num_zero_crossings()).map(|index| IrZeroCrossing {
+                    block_sid: b.sid,
+                    index,
+                })
+            })
+            .collect()
+    } else {
+        vec![]
+    };
     let ir = SimIr {
         model_name: model.name.clone(),
         config: IrConfig {
@@ -466,6 +640,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             abs_tol: cfg.abs_tol,
             max_step: cfg.max_step,
             fixed_step,
+            zero_crossing: cfg.zero_crossing,
         },
         blocks,
         signals,
@@ -474,6 +649,18 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         discrete_rates: rates,
         breakpoints: bps,
         logs,
+        zero_crossings,
+        variables: model
+            .variables
+            .iter()
+            .filter_map(|(name, expr)| {
+                ws.get(name).map(|value| IrVariable {
+                    name: name.clone(),
+                    expr: expr.clone(),
+                    value: value.clone(),
+                })
+            })
+            .collect(),
     };
     Ok(CompiledModel {
         ir,
@@ -533,5 +720,99 @@ fn make_channel_names_unique(logs: &mut [IrLog], diags: &mut Vec<Diagnostic>) {
                 Location::default(),
             ));
         }
+    }
+}
+
+/// Block types that make a subsystem conditionally executed (#175).
+const CONDITIONAL_PORTS: [&str; 8] = [
+    "EnablePort",
+    "TriggerPort",
+    "ActionPort",
+    "ForEach",
+    "ForIterator",
+    "WhileIterator",
+    "ResetPort",
+    "StateControl",
+];
+
+/// Warns about atomic subsystems and rejects conditionally executed ones (#175).
+fn check_subsystems(sys: &sim_core::model::System, path: &SystemPath, diags: &mut Vec<Diagnostic>) {
+    for b in sys.blocks.iter().filter(|b| b.block_type == "SubSystem") {
+        let Some(child) = &b.system else {
+            continue;
+        };
+        if b.params.get("TreatAsAtomicUnit").is_some_and(|v| v == "on") {
+            diags.push(Diagnostic::warning(
+                W_ATOMIC_AS_VIRTUAL,
+                format!(
+                    "atomic subsystem '{}' is simulated as a virtual subsystem; execution order may differ from Simulink",
+                    b.name
+                ),
+                Location::block(path, b.sid),
+            ));
+        }
+        if let Some(port) = child
+            .blocks
+            .iter()
+            .find(|c| CONDITIONAL_PORTS.contains(&c.block_type.as_str()))
+        {
+            diags.push(Diagnostic::error(
+                E_UNSUPPORTED_FEATURE,
+                format!(
+                    "conditionally executed subsystem '{}' (contains {}) is not supported",
+                    b.name, port.block_type
+                ),
+                Location::block(path, b.sid),
+            ));
+        }
+        check_subsystems(child, &path.child(b.sid), diags);
+    }
+}
+
+/// Most breakpoints one Pulse Generator may add (#171).
+const MAX_PULSE_EDGES: usize = 100_000;
+
+/// Block kinds whose generated Python handles NumPy vector signals (#162, #163).
+fn vector_codegen(kind: &IrBlockKind) -> bool {
+    matches!(
+        kind,
+        IrBlockKind::ConstantVector { .. }
+            | IrBlockKind::GainVector { .. }
+            | IrBlockKind::Gain { .. }
+            | IrBlockKind::Sum { .. }
+            | IrBlockKind::Product { .. }
+            | IrBlockKind::Bias { .. }
+            | IrBlockKind::Abs
+            | IrBlockKind::Saturate { .. }
+            | IrBlockKind::Switch { .. }
+            | IrBlockKind::Integrator { .. }
+            | IrBlockKind::UnitDelay { .. }
+            | IrBlockKind::DiscreteIntegrator { .. }
+            | IrBlockKind::Mux { .. }
+            | IrBlockKind::Demux { .. }
+            | IrBlockKind::Scope
+            | IrBlockKind::Display
+            | IrBlockKind::ToWorkspace { .. }
+            | IrBlockKind::Outport { .. }
+            | IrBlockKind::Terminator
+    )
+}
+
+/// Pushes `log`, or one log per element `name(k)` when its signal is a vector (#164).
+fn push_logs(logs: &mut Vec<IrLog>, log: IrLog, signals: &[IrSignal]) {
+    let width = log
+        .signal
+        .and_then(|id| signals.iter().find(|s| s.id == id))
+        .map_or(1, |s| s.width);
+    if width <= 1 {
+        logs.push(log);
+        return;
+    }
+    for k in 1..=width as u32 {
+        logs.push(IrLog {
+            name: format!("{}({k})", log.name),
+            element: Some(k),
+            ..log.clone()
+        });
     }
 }

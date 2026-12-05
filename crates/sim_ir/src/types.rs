@@ -27,6 +27,21 @@ pub struct SimIr {
     pub discrete_rates: Vec<(f64, f64)>,
     pub breakpoints: Vec<f64>,
     pub logs: Vec<IrLog>,
+    /// Zero crossings located by the variable-step solver, in execution order (#165).
+    pub zero_crossings: Vec<IrZeroCrossing>,
+    /// Evaluated model variables in name order (informational, #156).
+    pub variables: Vec<IrVariable>,
+}
+
+/// One evaluated model variable (informational in generated code).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IrVariable {
+    /// Variable name as written in `Model::variables` (may contain dots).
+    pub name: String,
+    /// Expression text as written by the user.
+    pub expr: String,
+    /// Evaluated value.
+    pub value: sim_core::expr::Value,
 }
 
 /// Solver configuration.
@@ -41,6 +56,16 @@ pub struct IrConfig {
     pub max_step: Option<f64>,
     /// Fixed step size (fixed-step solvers only, #99). `None` = auto or variable-step.
     pub fixed_step: Option<f64>,
+    /// Zero-crossing detection enabled in the model settings (#165).
+    pub zero_crossing: bool,
+}
+
+/// One zero-crossing quantity of a block (#165).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IrZeroCrossing {
+    pub block_sid: BlockId,
+    /// Number of the quantity within the block, from 0.
+    pub index: u32,
 }
 
 /// One signal.
@@ -67,6 +92,8 @@ pub struct IrBlock {
     pub cont_state: Option<std::ops::Range<usize>>,
     pub disc_state: Option<std::ops::Range<usize>>,
     pub rate_index: Option<usize>,
+    /// Width of the output signal (of input 1 for blocks without outputs), #162.
+    pub width: usize,
 }
 
 /// Block semantics.
@@ -152,6 +179,36 @@ pub enum IrBlockKind {
         threshold: f64,
     },
     Scope,
+    /// Delay by `n` samples (#174); `n == 0` passes the input through.
+    Delay {
+        n: usize,
+        x0: f64,
+    },
+    /// Discrete transfer function realised in controllable canonical form (#174).
+    DiscreteTransferFcn {
+        a: Matrix,
+        b: Vec<f64>,
+        c: Vec<f64>,
+        d: f64,
+        x0: Vec<f64>,
+    },
+    /// 1-D Lookup Table (#173).
+    Lookup1D {
+        bp: Vec<f64>,
+        table: Vec<f64>,
+        interp: Interp1,
+        extrap: Extrap1,
+    },
+    /// Display sink, logged as a channel (#172).
+    Display,
+    /// To Workspace sink, logged as a channel named `variable` (#172).
+    ToWorkspace {
+        variable: String,
+    },
+    /// Data Type Conversion computed in double (#172).
+    DataTypeConversion {
+        conv: DtcConv,
+    },
     /// Consume an input signal without producing an output.
     Terminator,
     Outport {
@@ -159,6 +216,8 @@ pub enum IrBlockKind {
     },
     Integrator {
         x0: f64,
+        /// Per-element initial condition when it has two or more elements (#162).
+        x0_vec: Option<Vec<f64>>,
     },
     TransferFcn {
         a: Matrix,
@@ -175,12 +234,16 @@ pub enum IrBlockKind {
     },
     UnitDelay {
         x0: f64,
+        /// Per-element initial condition when it has two or more elements (#162).
+        x0_vec: Option<Vec<f64>>,
     },
     /// Sample the input at the sample time and hold it (#166).
     ZeroOrderHold,
     DiscreteIntegrator {
         gain: f64,
         x0: f64,
+        /// Per-element initial condition when it has two or more elements (#162).
+        x0_vec: Option<Vec<f64>>,
     },
     Pid {
         p: f64,
@@ -195,13 +258,34 @@ pub enum IrBlockKind {
         phase: f64,
     },
     Clock,
+    /// Time-based Pulse Generator (#171): `amplitude` for `width_frac` of each period.
+    Pulse {
+        amplitude: f64,
+        period: f64,
+        width_frac: f64,
+        delay: f64,
+    },
+    /// Ramp (#171): `x0` until `start`, then rising at `slope`.
+    Ramp {
+        slope: f64,
+        start: f64,
+        x0: f64,
+    },
 }
 
 impl IrBlockKind {
     /// True if inputs are needed to compute outputs at the same time.
     pub fn direct_feedthrough(&self) -> bool {
+        // Every kind is listed so that a new block kind must decide here (#205).
         match self {
-            IrBlockKind::TransferFcn { d, .. } | IrBlockKind::StateSpace { d, .. } => *d != 0.0,
+            IrBlockKind::TransferFcn { d, .. }
+            | IrBlockKind::StateSpace { d, .. }
+            | IrBlockKind::DiscreteTransferFcn { d, .. } => *d != 0.0,
+            IrBlockKind::Delay { n, .. } => *n == 0,
+            // Output = P*u + I-state + D*N*(u - filter state): without P and D the
+            // input does not reach the output in the same step (#205, unverified
+            // against Simulink).
+            IrBlockKind::Pid { p, d, .. } => *p != 0.0 || *d != 0.0,
             IrBlockKind::Constant { .. }
             | IrBlockKind::ConstantVector { .. }
             | IrBlockKind::Step { .. }
@@ -209,10 +293,63 @@ impl IrBlockKind {
             | IrBlockKind::UnitDelay { .. }
             | IrBlockKind::DiscreteIntegrator { .. }
             | IrBlockKind::SineWave { .. }
-            | IrBlockKind::Clock => false,
-            IrBlockKind::Terminator => true,
-            _ => true,
+            | IrBlockKind::Clock
+            | IrBlockKind::Pulse { .. }
+            | IrBlockKind::Ramp { .. } => false,
+            IrBlockKind::Gain { .. }
+            | IrBlockKind::GainVector { .. }
+            | IrBlockKind::Mux { .. }
+            | IrBlockKind::Demux { .. }
+            | IrBlockKind::Sum { .. }
+            | IrBlockKind::Product { .. }
+            | IrBlockKind::Abs
+            | IrBlockKind::Trig { .. }
+            | IrBlockKind::Signum
+            | IrBlockKind::MathFn { .. }
+            | IrBlockKind::Sqrt { .. }
+            | IrBlockKind::MinMax { .. }
+            | IrBlockKind::DeadZone { .. }
+            | IrBlockKind::Relational { .. }
+            | IrBlockKind::Logic { .. }
+            | IrBlockKind::Bias { .. }
+            | IrBlockKind::Saturate { .. }
+            | IrBlockKind::Switch { .. }
+            | IrBlockKind::Scope
+            | IrBlockKind::Display
+            | IrBlockKind::ToWorkspace { .. }
+            | IrBlockKind::DataTypeConversion { .. }
+            | IrBlockKind::Lookup1D { .. }
+            | IrBlockKind::Terminator
+            | IrBlockKind::Outport { .. }
+            | IrBlockKind::ZeroOrderHold => true,
         }
+    }
+    /// Number of elements of a vector initial condition (1 for a scalar or none).
+    pub fn initial_width(&self) -> usize {
+        match self {
+            IrBlockKind::Integrator { x0_vec, .. }
+            | IrBlockKind::UnitDelay { x0_vec, .. }
+            | IrBlockKind::DiscreteIntegrator { x0_vec, .. } => x0_vec.as_ref().map_or(1, Vec::len),
+            _ => 1,
+        }
+    }
+    /// Number of zero-crossing quantities of a scalar continuous block (#165).
+    pub fn num_zero_crossings(&self) -> u32 {
+        match self {
+            IrBlockKind::Saturate { .. } => 2,
+            IrBlockKind::Switch { .. } | IrBlockKind::Abs => 1,
+            _ => 0,
+        }
+    }
+    /// True for blocks whose state count equals their signal width (#162).
+    pub fn state_per_element(&self) -> bool {
+        matches!(
+            self,
+            IrBlockKind::Integrator { .. }
+                | IrBlockKind::UnitDelay { .. }
+                | IrBlockKind::DiscreteIntegrator { .. }
+                | IrBlockKind::ZeroOrderHold
+        )
     }
     /// Number of continuous states.
     pub fn num_cont_states(&self) -> usize {
@@ -229,6 +366,8 @@ impl IrBlockKind {
             IrBlockKind::UnitDelay { .. }
             | IrBlockKind::DiscreteIntegrator { .. }
             | IrBlockKind::ZeroOrderHold => 1,
+            IrBlockKind::Delay { n, .. } => *n,
+            IrBlockKind::DiscreteTransferFcn { a, .. } => a.rows,
             _ => 0,
         }
     }
@@ -351,6 +490,89 @@ pub enum LogicOp {
     Not,
 }
 
+/// Interpolation of a 1-D Lookup Table (#173).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interp1 {
+    Linear,
+    Flat,
+    Nearest,
+    Above,
+}
+
+/// Extrapolation of a 1-D Lookup Table (#173).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extrap1 {
+    Linear,
+    Clip,
+}
+
+impl Interp1 {
+    /// Name passed to the generated `_lookup1d` helper.
+    pub fn py_name(self) -> &'static str {
+        match self {
+            Interp1::Linear => "linear",
+            Interp1::Flat => "flat",
+            Interp1::Nearest => "nearest",
+            Interp1::Above => "above",
+        }
+    }
+}
+
+impl Extrap1 {
+    /// Name passed to the generated `_lookup1d` helper.
+    pub fn py_name(self) -> &'static str {
+        match self {
+            Extrap1::Linear => "linear",
+            Extrap1::Clip => "clip",
+        }
+    }
+}
+
+/// What a Data Type Conversion computes (#172).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtcConv {
+    /// double, single and inherited types: the input unchanged.
+    PassThrough,
+    /// boolean: 1.0 for a nonzero input, else 0.0.
+    Boolean,
+    /// int8 … uint32: rounded, then saturated or wrapped to the range.
+    Int {
+        bits: u32,
+        signed: bool,
+        round: DtcRound,
+        saturate: bool,
+    },
+}
+
+/// Integer rounding mode of a Data Type Conversion (#172).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DtcRound {
+    /// Toward zero (also used for Simplest).
+    Zero,
+    Floor,
+    Ceiling,
+    /// Toward +inf at halves: floor(u + 0.5).
+    Nearest,
+    /// Away from zero at halves.
+    Round,
+    /// To even at halves.
+    Convergent,
+}
+
+impl DtcRound {
+    /// Name passed to the generated `_to_int` helper.
+    pub fn py_name(self) -> &'static str {
+        match self {
+            DtcRound::Zero => "zero",
+            DtcRound::Floor => "floor",
+            DtcRound::Ceiling => "ceiling",
+            DtcRound::Nearest => "nearest",
+            DtcRound::Round => "round",
+            DtcRound::Convergent => "convergent",
+        }
+    }
+}
+
 /// One logged channel.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IrLog {
@@ -358,4 +580,6 @@ pub struct IrLog {
     pub block_sid: BlockId,
     pub port: u32,
     pub signal: Option<SignalId>,
+    /// 1-based element of a vector signal, `None` for a scalar (#164).
+    pub element: Option<u32>,
 }

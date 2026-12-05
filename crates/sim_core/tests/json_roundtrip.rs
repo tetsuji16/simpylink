@@ -316,3 +316,19 @@ fn saving_non_finite_geometry_fails_without_a_file() {
     assert!(save_to_path(&m, &path).is_err());
     assert!(!path.exists());
 }
+
+/// #165: zero-crossing detection is on unless the file says otherwise; turning it
+/// off is written and needs format version 2.
+#[test]
+fn zero_crossing_setting_roundtrip() {
+    let mut m = build_step_gain_scope();
+    assert!(m.config.zero_crossing);
+    let text = to_json_string(&m);
+    assert!(!text.contains("zero_crossing"));
+    assert_eq!(m.required_format_version(), 1);
+    m.config.zero_crossing = false;
+    assert_eq!(m.required_format_version(), 2);
+    let text = to_json_string(&m);
+    assert!(text.contains("\"zero_crossing\": false"), "{text}");
+    assert!(!from_json_str(&text).unwrap().config.zero_crossing);
+}

@@ -4,5 +4,6 @@ pub mod geometry;
 pub mod hit;
 pub mod icons;
 pub mod route;
+pub mod route_cache;
 pub mod view;
 pub mod widget;

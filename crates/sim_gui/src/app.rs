@@ -5,7 +5,7 @@ use crate::canvas::view::{Modifiers, ScreenPos};
 use crate::canvas::widget::CanvasWidget;
 use crate::dialogs::model_settings::SettingsDialogState;
 use crate::panels;
-use crate::scope::{scope_series, show_scope_window, ScopeAction, ScopeInfo, ScopeView};
+use crate::scope::{show_scope_window, ScopeAction, ScopeInfo, ScopeView};
 use crate::state::{AppState, PendingAction, SaveResult};
 use crate::theme;
 use crate::toolstrip::{StripAction, StripInfo, Toolstrip};
@@ -24,6 +24,7 @@ pub struct SimpylinkApp {
     toolstrip: Toolstrip,
     library_sel: Option<&'static str>,
     hover: Option<ScreenPos>,
+    route_cache: crate::canvas::route_cache::RouteCache,
     canvas_origin: egui::Pos2,
     last_title: String,
     scope_views: BTreeMap<sim_core::ids::BlockId, ScopeView>,
@@ -39,6 +40,7 @@ impl SimpylinkApp {
             toolstrip: Toolstrip::default(),
             library_sel: None,
             hover: None,
+            route_cache: Default::default(),
             canvas_origin: egui::Pos2::ZERO,
             last_title: String::new(),
             scope_views: BTreeMap::new(),
@@ -183,6 +185,7 @@ impl SimpylinkApp {
                 self.state.settings_dialog =
                     Some(SettingsDialogState::open(&self.state.doc.model.config));
             }
+            StripAction::ModelVariables => self.state.open_variables_dialog(),
             StripAction::Run => self.state.start_run(),
             StripAction::Stop => self.state.stop_run(),
             StripAction::SetStopTime(text) => {
@@ -602,7 +605,10 @@ impl eframe::App for SimpylinkApp {
         if self.state.quit_confirmed {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.shortcuts(&ctx);
+        // While a modal dialog is open, shortcuts and canvas input are ignored (#213).
+        if !self.state.modal_open() {
+            self.shortcuts(&ctx);
+        }
         self.state.poll_sim();
         if self.state.sim.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -687,11 +693,30 @@ impl eframe::App for SimpylinkApp {
             .show(ui, |ui| {
                 self.canvas_origin = ui.max_rect().min;
                 let st = &mut self.state;
+                if st.modal_open() {
+                    // Paint only: no input reaches the canvas behind the dialog.
+                    let (response, painter) =
+                        ui.allocate_painter(ui.available_size(), egui::Sense::hover());
+                    if let Some(sys) = st.doc.model.system(&st.doc.path) {
+                        let routes = self.route_cache.routes(st.revision, &st.doc.path, sys);
+                        crate::canvas::widget::paint_with_routes(
+                            &painter,
+                            response.rect,
+                            sys,
+                            &st.canvas,
+                            Some(routes),
+                        );
+                    }
+                    return;
+                }
+                let display_values = st.display_values();
                 let actions = CanvasWidget {
                     model: &st.doc.model,
                     path: &st.doc.path,
                     controller: &mut st.canvas,
                     hover_pos: &mut self.hover,
+                    routes: Some((&mut self.route_cache, st.revision)),
+                    display_values: Some(&display_values),
                 }
                 .show(ui);
                 st.handle_actions(actions);
@@ -704,6 +729,23 @@ impl eframe::App for SimpylinkApp {
 
         panels::param_dialog(&ctx, &mut self.state);
         panels::settings_dialog(&ctx, &mut self.state);
+        if let Some(d) = self.state.variables_dialog.as_mut() {
+            use crate::dialogs::variables::VariablesEvent;
+            match crate::dialogs::variables::show(&ctx, d) {
+                Some(VariablesEvent::Button(b)) => self.state.variables_dialog_press(b),
+                Some(VariablesEvent::ImportM) => {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("MATLAB script", &["m"])
+                        .pick_file()
+                    {
+                        if let Err(e) = self.state.import_m_into_variables_dialog(&p) {
+                            self.state.status = e;
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
         panels::quick_insert(&ctx, &mut self.state, self.canvas_origin);
         panels::message_windows(&ctx, &mut self.state);
         if let Some(pending) = panels::confirm_dialog(&ctx, &mut self.state) {
@@ -722,22 +764,18 @@ impl eframe::App for SimpylinkApp {
                 .as_ref()
                 .and_then(|r| r.time.last().copied()),
             stale: self.state.results_are_stale(),
+            data_generation: self.state.results_generation,
         };
         self.scope_views
             .retain(|k, _| self.state.open_scopes.contains(k));
         for sid in scopes {
             let name = find_name(&self.state.doc.model.root, sid)
                 .unwrap_or_else(|| format!("Scope {sid}"));
-            let series = self
-                .state
-                .results
-                .as_ref()
-                .map(|r| scope_series(r, sid))
-                .unwrap_or_default();
+            let series = self.state.scope_series_cached(sid);
             let mut open = true;
             let view = self.scope_views.entry(sid).or_default();
             let actions =
-                show_scope_window(&ctx, sid, &name, &series, &mut open, reset, view, &info);
+                show_scope_window(&ctx, sid, &name, series, &mut open, reset, view, &info);
             for a in actions {
                 match a {
                     ScopeAction::Parameters => self.state.open_parameters(sid),

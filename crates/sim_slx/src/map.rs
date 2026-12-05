@@ -2,7 +2,7 @@
 use crate::error::SlxError;
 use crate::opc::{read_package, write_package, OpcPackage};
 use crate::xml::{parse_xml, write_xml, XmlDocument, XmlElement, XmlNode};
-use sim_core::geom::Rect;
+use sim_core::geom::{Point, Rect};
 use sim_core::ids::{BlockId, LineId};
 use sim_core::library::{fill_default_params, spec, OPAQUE_INPUTS, OPAQUE_OUTPUTS};
 use sim_core::model::*;
@@ -16,6 +16,8 @@ pub struct ImportReport {
     pub warnings: Vec<String>,
     pub unsupported_blocks: Vec<(String, String)>,
     pub dropped: Vec<String>,
+    /// Kept unchanged on export (simpylink cannot edit them) (#178).
+    pub preserved: Vec<String>,
 }
 
 impl ImportReport {
@@ -34,6 +36,7 @@ impl ImportReport {
                 .iter()
                 .map(|(p, t)| format!("[Unsupported] {p} (BlockType {t})")),
         );
+        v.extend(self.preserved.iter().map(|s| format!("[Preserved] {s}")));
         v.extend(self.dropped.iter().map(|s| format!("[Dropped] {s}")));
         v
     }
@@ -69,8 +72,8 @@ pub struct SlxImport {
     pub preserved: PreservedData,
 }
 
-const BD: &str = "simulink/blockdiagram.xml";
-const ROOT_SYS: &str = "simulink/systems/system_root.xml";
+pub(crate) const BD: &str = "simulink/blockdiagram.xml";
+pub(crate) const ROOT_SYS: &str = "simulink/systems/system_root.xml";
 
 /// Loads a part that the model cannot be read without.
 ///
@@ -411,6 +414,58 @@ fn patch_orientations(
     Ok(())
 }
 
+/// Sets the text of the first `<P Name="{name}">` below `e`; true if one was found.
+fn set_first_p(e: &mut XmlElement, name: &str, value: &str) -> bool {
+    for node in &mut e.children {
+        if let XmlNode::Element(c) = node {
+            if c.name == "P" && c.attr("Name").as_deref() == Some(name) {
+                c.set_text(value);
+                return true;
+            }
+            if set_first_p(c, name, value) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Differential export (#160): when the solver or fixed step changed since import,
+/// updates `SolverName` / `FixedStep` in the XML config set (`configSet0.xml`) or the
+/// model element of `blockdiagram.xml`. Unchanged settings leave the parts untouched.
+fn patch_solver_settings(
+    pkg: &mut OpcPackage,
+    model: &Model,
+    preserved: &PreservedData,
+) -> Result<(), SlxError> {
+    let (old, new) = (&preserved.baseline.config, &model.config);
+    if old.solver == new.solver && old.fixed_step == new.fixed_step {
+        return Ok(());
+    }
+    let step = new
+        .fixed_step
+        .map(|h| format!("{h}"))
+        .unwrap_or_else(|| "auto".into());
+    for part in ["simulink/configSet0.xml", BD] {
+        let Some(data) = pkg.part(part).map(|p| p.data.clone()) else {
+            continue;
+        };
+        let mut doc = parse_xml(part, &data)?;
+        let Some(root) = doc.root_mut() else {
+            continue;
+        };
+        let mut changed = set_first_p(root, "SolverName", new.solver.simulink_name());
+        if new.solver.is_fixed_step() {
+            changed |= set_first_p(root, "FixedStep", &step);
+        }
+        if changed {
+            pkg.set_part(part, write_xml(&doc));
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 /// Splits a Simulink number list.
 ///
 /// Returns the values that could be read and, if any element was not a number, the
@@ -441,6 +496,84 @@ fn parse_num_list(s: &str) -> (Vec<f64>, Option<String>) {
     (values, bad)
 }
 
+/// True for a destination on a trigger, enable or other control port (#178).
+fn is_control_port(dst: &str) -> bool {
+    ["#trigger", "#enable", "#ifaction", "#reset", "#state"]
+        .iter()
+        .any(|k| dst.contains(k))
+}
+
+/// `[dx1, dy1; dx2, dy2]` as offsets; None unless every row has two numbers (#176).
+fn parse_points(text: &str) -> Option<Vec<(f64, f64)>> {
+    let inner = text.trim().strip_prefix('[')?.strip_suffix(']')?.trim();
+    if inner.is_empty() {
+        return Some(vec![]);
+    }
+    inner
+        .split(';')
+        .map(|row| {
+            let nums: Vec<f64> = row
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|t| !t.is_empty())
+                .map(|t| t.parse::<f64>().ok().filter(|v| v.is_finite()))
+                .collect::<Option<Vec<f64>>>()?;
+            match nums.as_slice() {
+                [dx, dy] => Some((*dx, *dy)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Position of an output port of a block in `sys`, if its port count is known.
+pub(crate) fn output_port_point(sys: &System, r: PortRef) -> Option<Point> {
+    let b = sys.blocks.iter().find(|b| b.sid == r.block)?;
+    let ports = sim_core::ports::block_ports(b);
+    ports
+        .outputs
+        .get((r.port as usize).checked_sub(1)?)
+        .copied()
+}
+
+/// Position of an input port of a block in `sys`, if its port count is known.
+fn input_port_point(sys: &System, r: PortRef) -> Option<Point> {
+    let b = sys.blocks.iter().find(|b| b.sid == r.block)?;
+    let ports = sim_core::ports::block_ports(b);
+    ports.inputs.get((r.port as usize).checked_sub(1)?).copied()
+}
+
+/// Where `p` lies on `polyline`: the end of the segment that ends at it, the start
+/// of the first segment, or the middle of the first segment when it is elsewhere.
+fn tap_at(polyline: &[Point], p: Point) -> TapPoint {
+    let same = |a: Point| (a.x - p.x).abs() < 1e-9 && (a.y - p.y).abs() < 1e-9;
+    if let Some(i) = polyline.iter().skip(1).position(|v| same(*v)) {
+        return TapPoint {
+            segment: u32::try_from(i).unwrap_or(0),
+            t: 1.0,
+        };
+    }
+    let t = if polyline.first().is_some_and(|v| same(*v)) {
+        0.0
+    } else {
+        0.5
+    };
+    TapPoint { segment: 0, t }
+}
+
+/// Bend points as `[dx1, dy1; …]` offsets from `start` (#176).
+pub(crate) fn points_text(start: Point, points: &[Point]) -> String {
+    let mut at = start;
+    let rows: Vec<String> = points
+        .iter()
+        .map(|p| {
+            let row = format!("{}, {}", fmt_num(p.x - at.x), fmt_num(p.y - at.y));
+            at = *p;
+            row
+        })
+        .collect();
+    format!("[{}]", rows.join("; "))
+}
+
 fn parse_port_ref(s: &str, want_in: bool, sid_map: &BTreeMap<String, BlockId>) -> Option<PortRef> {
     let (sid, rest) = s.trim().split_once('#')?;
     let (kind, n) = rest.split_once(':')?;
@@ -462,7 +595,11 @@ struct Reader<'a> {
     sid_assignments: BTreeMap<String, Vec<BlockId>>,
     sid_occurrences: BTreeMap<String, usize>,
     physical: usize,
+    /// Trigger/enable (and other non-signal port) connections seen so far (#178).
+    control_connections: usize,
     orientation_approximated: usize,
+    /// Lines whose bend points were dropped because the source port is unknown (#176).
+    unplaced_lines: usize,
 }
 
 impl Reader<'_> {
@@ -485,20 +622,35 @@ impl Reader<'_> {
     fn system(&mut self, sys_el: &XmlElement, path: &str) -> System {
         let mut sys = System::default();
         let physical_before = self.physical;
+        let control_before = self.control_connections;
         for b in sys_el.children_named("Block") {
             if let Some(blk) = self.block(b, path) {
                 sys.insert_block_sorted(blk);
             }
         }
+        let unplaced_before = self.unplaced_lines;
         for l in sys_el.children_named("Line") {
-            if let Some(line) = self.line(l, path) {
+            if let Some(line) = self.line(l, path, &sys) {
                 sys.insert_line_sorted(line);
             }
         }
+        let unplaced = self.unplaced_lines - unplaced_before;
+        if unplaced > 0 {
+            self.report.info.push(format!(
+                "{path}: {unplaced} lines are routed automatically (source port position unknown)"
+            ));
+        }
+        // Lines of a system whose lines are not edited are written back unchanged (#178).
         let physical = self.physical - physical_before;
         if physical > 0 {
-            self.report.dropped.push(format!(
-                "{path}: {physical} physical (Simscape) connections are not supported"
+            self.report.preserved.push(format!(
+                "{path}: {physical} physical connections are kept unless lines in this system are edited"
+            ));
+        }
+        let control = self.control_connections - control_before;
+        if control > 0 {
+            self.report.preserved.push(format!(
+                "{path}: {control} trigger/enable connections are kept unless lines in this system are edited"
             ));
         }
         sys
@@ -509,6 +661,11 @@ impl Reader<'_> {
         // `Name` is needed to build the block path, so it comes first.
         let name = b.attr("Name").unwrap_or_default();
         let full = format!("{path}/{name}");
+        if b.children_named("Mask").next().is_some() {
+            self.report
+                .preserved
+                .push(format!("{full}: mask kept as-is"));
+        }
         if name.is_empty() {
             self.report
                 .warnings
@@ -614,6 +771,16 @@ impl Reader<'_> {
             self.report.info.push(format!(
                 "{full}: PID Controller library block mapped to PIDController"
             ));
+        } else if bt == "Reference" && source == RAMP_SOURCE {
+            // Ramp is a masked library block; its values are in InstanceData (#171).
+            bt = "Ramp".into();
+            let inst: BTreeMap<String, String> =
+                b.children_named("InstanceData").flat_map(p_map).collect();
+            for k in RAMP_PARAMS {
+                if let Some(v) = inst.get(k).or_else(|| ps.get(k)) {
+                    params.insert(k.to_string(), v.clone());
+                }
+            }
         } else if bt == "SubSystem" {
             if let Some(value) = ps.get("TreatAsAtomicUnit") {
                 params.insert("TreatAsAtomicUnit".into(), value.clone());
@@ -672,14 +839,22 @@ impl Reader<'_> {
                     }
                 }
             }
-            self.report.unsupported_blocks.push((
-                full.clone(),
-                if bt == "Reference" {
-                    format!("Reference:{}", source.replace('\n', " "))
-                } else {
-                    bt.clone()
-                },
+            let kind = if bt == "Reference" {
+                format!("Reference:{}", source.replace('\n', " "))
+            } else {
+                bt.clone()
+            };
+            self.report.preserved.push(format!(
+                "{full}: block kept as-is (BlockType {kind}), not simulated"
             ));
+            self.report.unsupported_blocks.push((full.clone(), kind));
+        }
+        // Comment-out state is kept for every block type (#179).
+        if let Some(v) = ps
+            .get("Commented")
+            .filter(|v| matches!(v.trim(), "on" | "through"))
+        {
+            params.insert("Commented".into(), v.trim().to_string());
         }
         let mut blk = Block {
             sid,
@@ -694,26 +869,71 @@ impl Reader<'_> {
         Some(blk)
     }
 
-    fn branches(&mut self, e: &XmlElement, path: &str) -> (Option<PortRef>, Vec<Branch>) {
+    /// Absolute bend points of `e` from its relative `Points`, starting at `start`
+    /// (#176). Without a known start, or with malformed Points, there are none.
+    fn points(&mut self, e: &XmlElement, path: &str, start: Option<Point>) -> Vec<Point> {
+        let ps = p_map(e);
+        let (Some(start), Some(text)) = (start, ps.get("Points")) else {
+            return vec![];
+        };
+        match parse_points(text) {
+            Some(offsets) => offsets
+                .iter()
+                .scan(start, |at, (dx, dy)| {
+                    *at = Point::new(at.x + dx, at.y + dy);
+                    Some(*at)
+                })
+                .collect(),
+            None => {
+                self.report.warnings.push(format!(
+                    "{path}: line Points '{text}' could not be read; routed automatically"
+                ));
+                vec![]
+            }
+        }
+    }
+
+    fn branches(
+        &mut self,
+        e: &XmlElement,
+        path: &str,
+        start: Option<Point>,
+        own_points: &[Point],
+        sys: &System,
+    ) -> (Option<PortRef>, Vec<Branch>) {
         let ps = p_map(e);
         let dst = ps.get("Dst").and_then(|d| {
             if d.contains("#lconn:") || d.contains("#rconn:") {
                 return None;
             }
             let r = parse_port_ref(d, true, &self.sid_map);
-            if r.is_none() {
+            if r.is_none() && is_control_port(d) {
+                self.control_connections += 1;
+            } else if r.is_none() {
                 self.report
                     .dropped
                     .push(format!("{path}: connection to '{d}' is not supported"));
             }
             r
         });
+        // Branches start where this element's bend points end (#176).
+        let branch_start = own_points.last().copied().or(start);
+        let mut polyline: Vec<Point> = start
+            .into_iter()
+            .chain(own_points.iter().copied())
+            .collect();
+        if let Some(end) = dst.and_then(|d| input_port_point(sys, d)) {
+            polyline.push(end);
+        }
         let mut brs = vec![];
         for b in e.children_named("Branch") {
-            let (d, sub) = self.branches(b, path);
+            let points = self.points(b, path, branch_start);
+            let (d, sub) = self.branches(b, path, branch_start, &points, sys);
             brs.push(Branch {
-                tap: TapPoint { segment: 0, t: 0.5 },
-                points: vec![],
+                tap: branch_start
+                    .map(|p| tap_at(&polyline, p))
+                    .unwrap_or(TapPoint { segment: 0, t: 0.5 }),
+                points,
                 dst: d,
                 branches: sub,
             });
@@ -721,7 +941,7 @@ impl Reader<'_> {
         (dst, brs)
     }
 
-    fn line(&mut self, l: &XmlElement, path: &str) -> Option<Line> {
+    fn line(&mut self, l: &XmlElement, path: &str, sys: &System) -> Option<Line> {
         let ps = p_map(l);
         fn physical(e: &XmlElement) -> bool {
             let props = p_map(e);
@@ -748,12 +968,20 @@ impl Reader<'_> {
                 .push(format!("{path}: line without a supported source"));
             return None;
         };
-        let (dst, branches) = self.branches(l, path);
+        let start = output_port_point(sys, src);
+        let has_points = std::iter::once(l)
+            .chain(l.children_named("Branch"))
+            .any(|e| p_map(e).contains_key("Points"));
+        if start.is_none() && has_points {
+            self.unplaced_lines += 1;
+        }
+        let points = self.points(l, path, start);
+        let (dst, branches) = self.branches(l, path, start, &points, sys);
         self.max_line += 1;
         Some(Line {
             id: LineId(self.max_line),
             src,
-            points: vec![],
+            points,
             dst,
             branches,
             // A branch without a Name is still a branch; keep the label empty.
@@ -961,7 +1189,9 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
         sid_assignments: assigned.occurrences,
         sid_occurrences: BTreeMap::new(),
         physical: 0,
+        control_connections: 0,
         orientation_approximated: 0,
+        unplaced_lines: 0,
     };
     if assigned.renumbered > 0 {
         r.report.info.push(format!(
@@ -1077,11 +1307,6 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
             }
         }
     }
-    if let Some(v) = settings.get("FixedStep").filter(|v| *v != "auto") {
-        r.report.warnings.push(format!(
-            "fixed solver step '{v}' is not supported; using auto (RK45)"
-        ));
-    }
     match settings
         .get("SolverName")
         .or_else(|| settings.get("Solver"))
@@ -1093,11 +1318,46 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
         Some("ode45") => model.config.solver = SolverKind::Ode45,
         Some("ode23") => model.config.solver = SolverKind::Ode23,
         Some("ode15s") => model.config.solver = SolverKind::Ode15s,
+        // Fixed-step solvers (#160).
+        Some("FixedStepDiscrete") => model.config.solver = SolverKind::FixedDiscrete,
+        Some("ode1") => model.config.solver = SolverKind::Ode1,
+        Some("ode2") => model.config.solver = SolverKind::Ode2,
+        Some("ode3") => model.config.solver = SolverKind::Ode3,
+        Some("ode4") => model.config.solver = SolverKind::Ode4,
+        Some("ode5") => model.config.solver = SolverKind::Ode5,
+        Some("FixedStepAuto") => {
+            model.config.solver = SolverKind::Ode3;
+            r.report.info.push("FixedStepAuto mapped to ode3".into());
+        }
+        Some(s @ ("ode8" | "ode14x")) => {
+            model.config.solver = SolverKind::Ode5;
+            r.report
+                .warnings
+                .push(format!("solver '{s}' is not supported; using ode5"));
+        }
         Some(s) if !s.is_empty() && s != "VariableStepAuto" => r
             .report
             .warnings
             .push(format!("solver '{s}' is not supported; using auto (RK45)")),
         _ => {}
+    }
+    if model.config.solver.is_fixed_step() {
+        if let Some(raw) = value("FixedStep") {
+            let raw = raw.trim();
+            if raw != "auto" {
+                match raw.parse::<f64>() {
+                    Ok(v) if v.is_finite() && v > 0.0 => model.config.fixed_step = Some(v),
+                    _ => r
+                        .report
+                        .warnings
+                        .push(format!("FixedStep '{raw}' is not a number; using auto")),
+                }
+            }
+        }
+    } else if let Some(v) = value("FixedStep").filter(|v| v.trim() != "auto") {
+        r.report.info.push(format!(
+            "FixedStep '{v}' is ignored by the variable-step solver"
+        ));
     }
     model.config.output_step =
         ((model.config.stop_time - model.config.start_time) / 500.0).max(1e-6);
@@ -1129,6 +1389,22 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
         }
     }
     r.report.warnings.extend(part_warnings);
+    // Parts simpylink does not read are written back unchanged (#178).
+    let stateflow = pkg
+        .parts
+        .iter()
+        .filter(|p| p.name.starts_with("simulink/stateflow/"))
+        .count();
+    if stateflow > 0 {
+        r.report.preserved.push(format!(
+            "Stateflow charts are kept as-is ({stateflow} parts)"
+        ));
+    }
+    if pkg.part("simulink/modelWorkspace.mxarray").is_some() {
+        r.report
+            .preserved
+            .push("model workspace kept as-is (not imported)".into());
+    }
     let report = r.report;
     Ok(SlxImport {
         model,
@@ -1148,19 +1424,150 @@ pub fn read_slx(path: &Path) -> Result<SlxImport, SlxError> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "model".into());
-    read_slx_bytes(&std::fs::read(path)?, &name)
+    let bytes = std::fs::read(path)?;
+    let mut imp = read_slx_bytes(&bytes, &name)?;
+    let pkg = read_package(&bytes)?;
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    import_callback_scripts(&pkg, dir, &mut imp);
+    Ok(imp)
+}
+
+/// `PreLoadFcn` / `InitFcn` of the model, from `blockdiagram.xml` or `blockDiagram.json`.
+fn model_callbacks(pkg: &OpcPackage) -> Vec<(&'static str, String)> {
+    let mut out = vec![];
+    let json: Option<serde_json::Value> = pkg
+        .part("simulink/blockDiagram.json")
+        .and_then(|p| serde_json::from_slice(&p.data).ok());
+    let xml = pkg.part(BD).and_then(|p| parse_xml(BD, &p.data).ok());
+    for cb in ["PreLoadFcn", "InitFcn"] {
+        let from_xml = xml.as_ref().and_then(|d| {
+            let root = d.root()?;
+            let model = root
+                .children_named("Model")
+                .next()
+                .or((root.name == "Model").then_some(root))?;
+            model
+                .children_named("P")
+                .find(|p| p.attr("Name").as_deref() == Some(cb))
+                .map(|p| p.text())
+        });
+        let from_json = json
+            .as_ref()
+            .and_then(|v| v.get("BlockDiagram")?.get(cb)?.as_str().map(str::to_string));
+        if let Some(text) = from_xml.or(from_json) {
+            if !text.trim().is_empty() {
+                out.push((cb, text));
+            }
+        }
+    }
+    out
+}
+
+/// The script a callback runs: `name` / `name;` → `name.m`, `run('path')` → `path`
+/// (with `.m` added when missing). `None` for any other code.
+pub fn callback_script(code: &str) -> Option<String> {
+    let t = code.trim();
+    let bare = t.strip_suffix(';').unwrap_or(t).trim();
+    let mut chars = bare.chars();
+    if matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Some(format!("{bare}.m"));
+    }
+    let inner = bare
+        .strip_prefix("run")?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')?
+        .trim();
+    let file = inner.strip_prefix('\'')?.strip_suffix('\'')?;
+    if file.is_empty() || file.contains('\'') {
+        return None;
+    }
+    Some(if file.ends_with(".m") {
+        file.to_string()
+    } else {
+        format!("{file}.m")
+    })
+}
+
+/// Imports variables from the `.m` scripts that `PreLoadFcn` / `InitFcn` run (#158).
+///
+/// Only plain assignments are read ([`sim_core::workspace::parse_m_assignments`]); the
+/// scripts are looked up next to the model file. Later callbacks override earlier ones.
+fn import_callback_scripts(pkg: &OpcPackage, dir: &Path, imp: &mut SlxImport) {
+    for (cb, code) in model_callbacks(pkg) {
+        let Some(file) = callback_script(&code) else {
+            imp.report.warnings.push(format!(
+                "callback {cb} is not a script name; variables may be undefined"
+            ));
+            continue;
+        };
+        let path = dir.join(&file);
+        let text = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(_) => {
+                imp.report.warnings.push(format!(
+                    "{cb} script '{file}' not found next to the model; variables may be undefined"
+                ));
+                continue;
+            }
+        };
+        let m = sim_core::workspace::parse_m_assignments(&text);
+        let n = m.assignments.len();
+        for (name, expr) in m.assignments {
+            imp.model.variables.insert(name, expr);
+        }
+        imp.report.info.push(format!(
+            "imported {n} variables from {file} ({} lines skipped)",
+            m.skipped.len()
+        ));
+    }
+    // A FixedStep written as a variable (`Ts`) can be evaluated now (#160 §J).
+    if imp.model.config.solver.is_fixed_step() && imp.model.config.fixed_step.is_none() {
+        let mut ignored = vec![];
+        let settings = solver_settings(pkg, &mut ignored);
+        let raw = settings
+            .get("FixedStep")
+            .cloned()
+            .or_else(|| config_values(pkg, &mut ignored).get("FixedStep").cloned());
+        if let Some(raw) = raw.filter(|r| r.trim() != "auto") {
+            let ws = sim_core::workspace::Workspace::from_definitions(&imp.model.variables)
+                .unwrap_or_else(|_| sim_core::workspace::Workspace::new());
+            if let Some(h) = sim_core::expr::parse_value_in(&raw, &ws)
+                .ok()
+                .and_then(|v| v.as_scalar())
+                .filter(|h| h.is_finite() && *h > 0.0)
+            {
+                imp.model.config.fixed_step = Some(h);
+                let stale = format!("FixedStep '{}' is not a number; using auto", raw.trim());
+                imp.report.warnings.retain(|w| *w != stale);
+                imp.report
+                    .info
+                    .push(format!("FixedStep '{}' evaluated to {h}", raw.trim()));
+            }
+        }
+    }
+    if pkg.part("simulink/modelWorkspace.mxarray").is_some() {
+        imp.report
+            .warnings
+            .push("model workspace (modelWorkspace.mxarray) is not imported".into());
+    }
+    if !imp.model.variables.is_empty() {
+        imp.model.format_version = imp.model.format_version.max(2);
+    }
 }
 
 // ------------------------------------------------------------------ writing
 
-fn p_el(name: &str, value: &str) -> XmlElement {
+pub(crate) fn p_el(name: &str, value: &str) -> XmlElement {
     let mut e = XmlElement::new("P");
     e.set_attr("Name", name);
     e.set_text(value);
     e
 }
 
-fn fmt_num(v: f64) -> String {
+pub(crate) fn fmt_num(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 {
         format!("{}", v as i64)
     } else {
@@ -1179,6 +1586,7 @@ fn branch_el(
     dst: Option<PortRef>,
     brs: &[Branch],
     sid_map: Option<&BTreeMap<BlockId, String>>,
+    branch_start: Option<Point>,
 ) -> Vec<XmlElement> {
     let mut v = vec![];
     if let Some(d) = dst {
@@ -1189,7 +1597,11 @@ fn branch_el(
     }
     for b in brs {
         let mut e = XmlElement::new("Branch");
-        for c in branch_el(b.dst, &b.branches, sid_map) {
+        if let (Some(start), false) = (branch_start, b.points.is_empty()) {
+            e.push(p_el("Points", &points_text(start, &b.points)));
+        }
+        let next = b.points.last().copied().or(branch_start);
+        for c in branch_el(b.dst, &b.branches, sid_map, next) {
             e.push(c);
         }
         v.push(e);
@@ -1197,7 +1609,12 @@ fn branch_el(
     v
 }
 
-fn system_el(
+/// Library path of the Ramp block (#171).
+const RAMP_SOURCE: &str = "simulink/Sources/Ramp";
+/// Mask parameters of the Ramp block, as named in its InstanceData.
+const RAMP_PARAMS: [&str; 3] = ["slope", "start", "InitialOutput"];
+
+pub(crate) fn system_el(
     sys: &System,
     split: bool,
     parts: &mut Vec<(String, XmlElement)>,
@@ -1206,8 +1623,11 @@ fn system_el(
     let mut s = XmlElement::new("System");
     for b in &sys.blocks {
         let mut e = XmlElement::new("Block");
+        let ramp = b.block_type == "Ramp";
         let (bt, extra) = if b.block_type == "PIDController" {
             ("Reference", true)
+        } else if ramp {
+            ("Reference", false)
         } else {
             (b.block_type.as_str(), false)
         };
@@ -1257,6 +1677,21 @@ fn system_el(
                 }
             }
             e.push(inst);
+        } else if ramp {
+            e.push(p_el("SourceBlock", RAMP_SOURCE));
+            e.push(p_el("SourceType", "Ramp"));
+            let mut inst = XmlElement::new("InstanceData");
+            for k in RAMP_PARAMS {
+                if let Some(v) = b.params.get(k) {
+                    inst.push(p_el(k, v));
+                }
+            }
+            e.push(inst);
+        }
+        if extra || ramp {
+            if let Some(v) = b.params.get("Commented") {
+                e.push(p_el("Commented", v));
+            }
         } else {
             for (k, v) in &b.params {
                 if !k.starts_with("__") {
@@ -1288,7 +1723,12 @@ fn system_el(
             "Src",
             &format!("{}#out:{}", sid_text(l.src.block, sid_map), l.src.port),
         ));
-        for c in branch_el(l.dst, &l.branches, sid_map) {
+        let start = output_port_point(sys, l.src);
+        if let (Some(start), false) = (start, l.points.is_empty()) {
+            e.push(p_el("Points", &points_text(start, &l.points)));
+        }
+        let branch_start = l.points.last().copied().or(start);
+        for c in branch_el(l.dst, &l.branches, sid_map, branch_start) {
             e.push(c);
         }
         s.push(e);
@@ -1296,7 +1736,7 @@ fn system_el(
     s
 }
 
-fn doc(root: XmlElement) -> Vec<u8> {
+pub(crate) fn doc(root: XmlElement) -> Vec<u8> {
     let d = XmlDocument {
         nodes: vec![
             XmlNode::Decl("xml version=\"1.0\" encoding=\"utf-8\"".into()),
@@ -1315,56 +1755,13 @@ pub fn write_slx_bytes(
     if let Some(preserved) = preserved {
         let mut package = crate::patch::patch_package(model, preserved)?;
         patch_orientations(&mut package, model, preserved)?;
+        patch_solver_settings(&mut package, model, preserved)?;
         return write_package(&package);
     }
-    let split = preserved.map(|p| p.split_systems).unwrap_or(false);
-    let mut extra = vec![];
-    let root_sys = system_el(
-        &model.root,
-        split,
-        &mut extra,
-        preserved.map(|p| &p.sid_map),
-    );
-    // Exporting a model that was not imported has no original package to patch.
-    let mut pkg = preserved.map(|p| p.package.clone()).unwrap_or_default();
-    if pkg.part("[Content_Types].xml").is_none() {
-        pkg.set_part(
-            "[Content_Types].xml",
-            br#"<?xml version="1.0" encoding="utf-8"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/vnd.mathworks.simulink.model+xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>"#
-                .to_vec(),
-        );
-        pkg.set_part(
-            "_rels/.rels",
-            br#"<?xml version="1.0" encoding="utf-8"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="blockDiagram" Target="simulink/blockdiagram.xml" Type="http://schemas.mathworks.com/simulink/2010/relationships/blockDiagram"/></Relationships>"#
-                .to_vec(),
-        );
-    }
-    if split {
-        pkg.parts
-            .retain(|p| !p.name.starts_with("simulink/systems/"));
-        pkg.set_part(ROOT_SYS, doc(root_sys));
-        for (name, el) in extra {
-            pkg.set_part(&name, doc(el));
-        }
-    } else {
-        let mut info = XmlElement::new("ModelInformation");
-        info.set_attr("Version", "1.0");
-        let mut m = XmlElement::new("Model");
-        m.set_attr("Name", &model.name);
-        let c = &model.config;
-        m.push(p_el("StartTime", &fmt_num(c.start_time)));
-        m.push(p_el("StopTime", &fmt_num(c.stop_time)));
-        m.push(p_el("RelTol", &format!("{}", c.rel_tol)));
-        m.push(p_el("AbsTol", &format!("{}", c.abs_tol)));
-        let solver = c.solver.simulink_name();
-        m.push(p_el("Solver", solver));
-        m.push(root_sys);
-        info.push(m);
-        pkg.set_part(BD, doc(info));
-    }
-    write_package(&pkg)
+    write_package(&crate::create::create_package(
+        model,
+        &crate::create::utc_now(),
+    ))
 }
 
 /// Writes an SLX file (never overwrites an existing file).

@@ -11,6 +11,7 @@ pub mod json;
 pub mod library;
 pub mod model;
 pub mod path;
+pub mod ports;
 pub mod subsystem;
 pub mod validate;
 pub mod workspace;

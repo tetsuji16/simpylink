@@ -4,12 +4,10 @@
 //! [`Workspace::from_definitions`] evaluates them into numeric [`Value`]s; parameter
 //! expressions are then evaluated with [`crate::expr::parse_value_in`].
 //!
-//! Skeleton status: name validation and lookup are implemented. Evaluating definitions
-//! (dependency order, cycle detection, functions, struct fields) is specified in the
-//! implementation issues linked from #94; until then non-empty definitions are rejected
-//! with a clear error instead of being evaluated incorrectly.
-use crate::expr::Value;
-use std::collections::BTreeMap;
+//! Definitions are evaluated in dependency order; cycles, unknown identifiers and
+//! dependencies on broken variables are reported per variable (#155, DES-07 §1.3).
+use crate::expr::{identifiers, parse_value_in, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Names that cannot be used as variables (built-in constants of the expression language).
 pub const RESERVED_NAMES: &[&str] = &["pi", "inf", "Inf", "eps", "NaN", "nan", "true", "false"];
@@ -58,35 +56,256 @@ impl Workspace {
 
     /// Evaluates `Model::variables`.
     ///
-    /// Contract (to be implemented, see #94 sub-issues): definitions may reference each
-    /// other in any order; they are evaluated in dependency order; cycles and unknown
-    /// identifiers are reported per variable; errors are sorted by name.
+    /// Definitions may reference each other in any order; they are evaluated in
+    /// dependency order (ties by name). Invalid names, expression errors, cycles and
+    /// dependencies on a broken variable are reported per variable, sorted by name.
     pub fn from_definitions(
         defs: &BTreeMap<String, String>,
     ) -> Result<Workspace, Vec<VariableError>> {
-        let mut errors: Vec<VariableError> = defs
-            .keys()
-            .filter(|n| !is_valid_variable_name(n))
-            .map(|n| VariableError {
-                name: n.clone(),
-                message: "invalid variable name".into(),
-            })
+        let mut errors: BTreeMap<String, String> = BTreeMap::new();
+        // name -> variables it depends on (only names defined in `defs`).
+        let mut deps: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (name, expr) in defs {
+            if !is_valid_variable_name(name) {
+                errors.insert(name.clone(), "invalid variable name".into());
+                continue;
+            }
+            match identifiers(expr) {
+                Ok(ids) => {
+                    let d = ids
+                        .iter()
+                        .filter_map(|i| defs.get_key_value(i).map(|(k, _)| k.as_str()))
+                        .filter(|k| is_valid_variable_name(k))
+                        .collect();
+                    deps.insert(name.as_str(), d);
+                }
+                Err(e) => {
+                    errors.insert(name.clone(), e.to_string());
+                }
+            }
+        }
+        // Kahn's algorithm over the valid, lexable definitions.
+        let mut indeg: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (n, d) in &deps {
+            let known: Vec<&str> = d.iter().copied().filter(|x| deps.contains_key(x)).collect();
+            indeg.insert(n, known.len());
+            for x in known {
+                users.entry(x).or_default().push(n);
+            }
+        }
+        let mut ready: BTreeSet<&str> = indeg
+            .iter()
+            .filter(|(_, d)| **d == 0)
+            .map(|(n, _)| *n)
             .collect();
-        if errors.is_empty() && !defs.is_empty() {
-            errors = defs
-                .keys()
-                .map(|n| VariableError {
-                    name: n.clone(),
-                    message: "model variables are not supported yet".into(),
-                })
+        let mut ws = Workspace::new();
+        let mut done: BTreeSet<&str> = BTreeSet::new();
+        while let Some(n) = ready.pop_first() {
+            done.insert(n);
+            let d = deps.get(n).cloned().unwrap_or_default();
+            if let Some(bad) = d.iter().find(|x| errors.contains_key(**x)) {
+                errors.insert(
+                    n.to_string(),
+                    format!("depends on an invalid variable '{bad}'"),
+                );
+            } else if let Some(expr) = defs.get(n) {
+                match parse_value_in(expr, &ws) {
+                    Ok(v) => ws.insert(n, v),
+                    Err(e) => {
+                        errors.insert(n.to_string(), e.to_string());
+                    }
+                }
+            }
+            for u in users.get(n).cloned().unwrap_or_default() {
+                if let Some(k) = indeg.get_mut(u) {
+                    *k = k.saturating_sub(1);
+                    if *k == 0 {
+                        ready.insert(u);
+                    }
+                }
+            }
+        }
+        // Remaining variables are on a cycle or depend on one.
+        let rest: BTreeSet<&str> = deps.keys().copied().filter(|n| !done.contains(n)).collect();
+        let edges = |n: &str| -> Vec<&str> {
+            deps.get(n)
+                .map(|d| d.iter().copied().filter(|x| rest.contains(x)).collect())
+                .unwrap_or_default()
+        };
+        let reaches = |from: &str, to: &str| -> bool {
+            let mut seen = BTreeSet::new();
+            let mut stack = edges(from);
+            while let Some(x) = stack.pop() {
+                if x == to {
+                    return true;
+                }
+                if seen.insert(x) {
+                    stack.extend(edges(x));
+                }
+            }
+            false
+        };
+        let on_cycle: BTreeSet<&str> = rest.iter().copied().filter(|n| reaches(n, n)).collect();
+        // Strongly connected components of the cycle members, each named by its
+        // smallest member and drawn by following the smallest next member.
+        for n in &on_cycle {
+            let comp: BTreeSet<&str> = on_cycle
+                .iter()
+                .copied()
+                .filter(|m| m == n || (reaches(n, m) && reaches(m, n)))
                 .collect();
+            let Some(&start) = comp.iter().next() else {
+                continue;
+            };
+            let mut path = vec![start];
+            let mut cur = start;
+            while let Some(next) = edges(cur).into_iter().find(|x| comp.contains(x)) {
+                path.push(next);
+                if next == start || path.len() > comp.len() + 1 {
+                    break;
+                }
+                cur = next;
+            }
+            errors.insert(
+                n.to_string(),
+                format!("cyclic definition ({})", path.join(" -> ")),
+            );
+        }
+        for n in rest.iter().filter(|n| !on_cycle.contains(*n)) {
+            let bad = deps
+                .get(n)
+                .and_then(|d| {
+                    d.iter()
+                        .find(|x| errors.contains_key(**x) || rest.contains(*x))
+                        .copied()
+                })
+                .unwrap_or(n);
+            errors.insert(
+                n.to_string(),
+                format!("depends on an invalid variable '{bad}'"),
+            );
         }
         if errors.is_empty() {
-            Ok(Workspace::new())
+            Ok(ws)
         } else {
-            Err(errors)
+            Err(errors
+                .into_iter()
+                .map(|(name, message)| VariableError { name, message })
+                .collect())
         }
     }
+}
+
+/// Result of reading assignments from a MATLAB script.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MImport {
+    /// `(name, expr)` in order of appearance; a name assigned twice keeps the last
+    /// expression at the position of its last assignment.
+    pub assignments: Vec<(String, String)>,
+    /// `(1-based line number, trimmed line)` of lines that were not understood.
+    pub skipped: Vec<(usize, String)>,
+}
+
+const BLOCK_KEYWORDS: &[&str] = &["if", "for", "while", "switch", "try", "function", "parfor"];
+
+/// Splits `line` at `;` and `,` outside brackets and parentheses.
+fn split_statements(line: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let mut depth = 0i32;
+    let mut start = 0;
+    for (i, c) in line.char_indices() {
+        match c {
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth -= 1,
+            ';' | ',' if depth <= 0 => {
+                out.push(&line[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&line[start..]);
+    out
+}
+
+/// `NAME = EXPR` with a valid variable name; the first `=` that is not part of
+/// `==`, `~=`, `<=` or `>=`.
+fn assignment(stmt: &str) -> Option<(String, String)> {
+    let b = stmt.as_bytes();
+    let pos = (0..b.len()).find(|&i| {
+        b[i] == b'='
+            && b.get(i + 1) != Some(&b'=')
+            && !(i > 0 && matches!(b[i - 1], b'=' | b'~' | b'<' | b'>'))
+    })?;
+    let name = stmt[..pos].trim();
+    let expr = stmt[pos + 1..].trim();
+    (is_valid_variable_name(name) && !expr.is_empty()).then(|| (name.to_string(), expr.to_string()))
+}
+
+/// Reads plain `NAME = EXPR` assignments from a MATLAB script (#158).
+///
+/// Only top-level assignments are taken; control flow blocks, line continuations,
+/// lines that mix quotes with comments and any other statement are reported in
+/// `skipped`. No MATLAB code is run.
+pub fn parse_m_assignments(src: &str) -> MImport {
+    let mut out = MImport::default();
+    let mut depth = 0usize;
+    for (n, raw) in src.lines().enumerate() {
+        let lineno = n + 1;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let first_word: String = trimmed
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let is_end = trimmed == "end" || trimmed == "end;";
+        if BLOCK_KEYWORDS.contains(&first_word.as_str()) {
+            depth += 1;
+            out.skipped.push((lineno, trimmed.to_string()));
+            continue;
+        }
+        if is_end {
+            depth = depth.saturating_sub(1);
+            out.skipped.push((lineno, trimmed.to_string()));
+            continue;
+        }
+        if depth > 0 {
+            out.skipped.push((lineno, trimmed.to_string()));
+            continue;
+        }
+        let has_quote = trimmed.contains('\'');
+        if trimmed.contains("...") || (has_quote && trimmed.contains('%')) {
+            out.skipped.push((lineno, trimmed.to_string()));
+            continue;
+        }
+        let code = match trimmed.find('%') {
+            Some(i) => trimmed[..i].trim(),
+            None => trimmed,
+        };
+        if code.is_empty() {
+            continue; // comment-only line
+        }
+        let mut other = false;
+        for stmt in split_statements(code) {
+            if stmt.trim().is_empty() {
+                continue;
+            }
+            match assignment(stmt) {
+                Some((name, expr)) => {
+                    out.assignments.retain(|(k, _)| *k != name);
+                    out.assignments.push((name, expr));
+                }
+                None => other = true,
+            }
+        }
+        if other {
+            out.skipped.push((lineno, trimmed.to_string()));
+        }
+    }
+    out
 }
 
 /// True for `[A-Za-z][A-Za-z0-9_]*` segments joined by `.` (struct fields), not reserved.
@@ -124,6 +343,93 @@ mod tests {
             Workspace::from_definitions(&BTreeMap::new()),
             Ok(Workspace::new())
         );
+    }
+
+    fn defs(v: &[(&str, &str)]) -> BTreeMap<String, String> {
+        v.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    }
+
+    fn msg(e: &[VariableError], name: &str) -> String {
+        e.iter()
+            .find(|x| x.name == name)
+            .map(|x| x.message.clone())
+            .unwrap_or_default()
+    }
+
+    /// #155 §H.
+    #[test]
+    fn evaluation_table() {
+        let ws = Workspace::from_definitions(&defs(&[("a", "b*2"), ("b", "3")])).unwrap();
+        assert_eq!(ws.get("a"), Some(&Value::Scalar(6.0)));
+        assert_eq!(ws.get("b"), Some(&Value::Scalar(3.0)));
+
+        let e = Workspace::from_definitions(&defs(&[("x", "y")])).unwrap_err();
+        assert_eq!(msg(&e, "x"), "unknown identifier 'y' (at byte 0)");
+
+        let e = Workspace::from_definitions(&defs(&[("a", "b"), ("b", "a")])).unwrap_err();
+        assert_eq!(e.len(), 2);
+        assert_eq!(msg(&e, "a"), "cyclic definition (a -> b -> a)");
+        assert_eq!(msg(&e, "b"), "cyclic definition (a -> b -> a)");
+
+        let e = Workspace::from_definitions(&defs(&[("c", "a+1"), ("a", "b"), ("b", "a")]))
+            .unwrap_err();
+        assert_eq!(msg(&e, "c"), "depends on an invalid variable 'a'");
+
+        let e = Workspace::from_definitions(&defs(&[("pi", "3")])).unwrap_err();
+        assert_eq!(msg(&e, "pi"), "invalid variable name");
+
+        let ws =
+            Workspace::from_definitions(&defs(&[("az.Umax", "3/2"), ("k", "az.Umax*2")])).unwrap();
+        assert_eq!(ws.get("az.Umax"), Some(&Value::Scalar(1.5)));
+        assert_eq!(ws.get("k"), Some(&Value::Scalar(3.0)));
+
+        let e = Workspace::from_definitions(&defs(&[("K", "K+1")])).unwrap_err();
+        assert_eq!(msg(&e, "K"), "cyclic definition (K -> K)");
+
+        let e = Workspace::from_definitions(&defs(&[("a", "x"), ("b", "a*2")])).unwrap_err();
+        assert_eq!(msg(&e, "b"), "depends on an invalid variable 'a'");
+        // Errors come sorted by name.
+        assert_eq!(e[0].name, "a");
+    }
+
+    /// #158 §H.
+    #[test]
+    fn m_script_assignments() {
+        let src = "% parameters\nKp = 2;  Ki = 0.5 % integral gain\naz.Umax = 1.5;\nif x > 0\n  y = 3;\nend\nload('data.mat')\nt_skok = 1\nA = [1, 2; 3, 4];\nKp = 4;\n";
+        let m = parse_m_assignments(src);
+        let a: Vec<(&str, &str)> = m
+            .assignments
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        assert_eq!(
+            a,
+            vec![
+                ("Ki", "0.5"),
+                ("az.Umax", "1.5"),
+                ("t_skok", "1"),
+                ("A", "[1, 2; 3, 4]"),
+                ("Kp", "4")
+            ]
+        );
+        let s: Vec<(usize, &str)> = m.skipped.iter().map(|(n, l)| (*n, l.as_str())).collect();
+        assert_eq!(
+            s,
+            vec![
+                (4, "if x > 0"),
+                (5, "y = 3;"),
+                (6, "end"),
+                (7, "load('data.mat')")
+            ]
+        );
+        let m = parse_m_assignments("a = 1 ...\n  + 2\nb = (x == 1)\nc='a' % q\n");
+        assert_eq!(
+            m.assignments,
+            vec![("b".to_string(), "(x == 1)".to_string())]
+        );
+        assert_eq!(m.skipped.len(), 3);
     }
 
     #[test]

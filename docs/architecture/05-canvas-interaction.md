@@ -163,6 +163,7 @@ pub struct CanvasPreview {
 | Ctrl+A | 全ブロック・全ライン選択 |
 | Ctrl+Alt+A | 選択解除 |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / Cut / Paste{at: 最後のポインタ位置のモデル座標} |
+| Ctrl+Shift+X / Ctrl+Shift+Y | 選択ブロックの `Commented` を `on` / `through` に設定。全選択ブロックが既にその値なら削除（SetParams の Batch、#179） |
 | 矢印キー | 選択ブロックを 1 移動（MoveBlocks）。Simulink の「selection mode」相当 |
 | Ctrl+Plus / Ctrl+Minus | キャンバス中央を基準に ×1.25 / ÷1.25 |
 | Ctrl+0 | zoom = 1.0（キャンバス中央基準） |

@@ -89,7 +89,7 @@ fn block_element(block: &Block, sid: &str, split: bool) -> XmlElement {
         e.push(counts);
     }
     for (key, value) in &block.params {
-        if pid {
+        if pid && key != "Commented" {
             continue;
         }
         if !key.starts_with("__") {
@@ -105,17 +105,23 @@ fn block_element(block: &Block, sid: &str, split: bool) -> XmlElement {
     e
 }
 
-fn line_elements(line: &Line, sid_map: &BTreeMap<BlockId, String>) -> Vec<XmlElement> {
+fn line_elements(
+    line: &Line,
+    sid_map: &BTreeMap<BlockId, String>,
+    sys: &System,
+) -> Vec<XmlElement> {
     let sid = |id: BlockId| {
         sid_map
             .get(&id)
             .cloned()
             .unwrap_or_else(|| id.0.to_string())
     };
+    // Bend points are written as offsets from where each element starts (#176).
     fn branches(
         dst: Option<sim_core::model::PortRef>,
         bs: &[sim_core::model::Branch],
         sid: &dyn Fn(BlockId) -> String,
+        start: Option<sim_core::geom::Point>,
     ) -> Vec<XmlElement> {
         let mut out = Vec::new();
         if let Some(d) = dst {
@@ -123,7 +129,11 @@ fn line_elements(line: &Line, sid_map: &BTreeMap<BlockId, String>) -> Vec<XmlEle
         }
         for b in bs {
             let mut e = XmlElement::new("Branch");
-            for child in branches(b.dst, &b.branches, sid) {
+            if let (Some(start), false) = (start, b.points.is_empty()) {
+                e.push(p_el("Points", &crate::map::points_text(start, &b.points)));
+            }
+            let next = b.points.last().copied().or(start);
+            for child in branches(b.dst, &b.branches, sid, next) {
                 e.push(child);
             }
             out.push(e);
@@ -138,7 +148,15 @@ fn line_elements(line: &Line, sid_map: &BTreeMap<BlockId, String>) -> Vec<XmlEle
         "Src",
         &format!("{}#out:{}", sid(line.src.block), line.src.port),
     ));
-    for child in branches(line.dst, &line.branches, &sid) {
+    let start = crate::map::output_port_point(sys, line.src);
+    if let (Some(start), false) = (start, line.points.is_empty()) {
+        e.push(p_el(
+            "Points",
+            &crate::map::points_text(start, &line.points),
+        ));
+    }
+    let branch_start = line.points.last().copied().or(start);
+    for child in branches(line.dst, &line.branches, &sid, branch_start) {
         e.push(child);
     }
     vec![e]
@@ -171,7 +189,7 @@ fn build_system(
         root.push(element);
     }
     for line in &sys.lines {
-        for element in line_elements(line, sid_map) {
+        for element in line_elements(line, sid_map, sys) {
             root.push(element);
         }
     }
@@ -229,6 +247,10 @@ fn patch_system(
                 set_p(block, key, value);
             }
         }
+        // Un-commenting removes the parameter; Simulink's default is "off" (#179).
+        if old.params.contains_key("Commented") && !new.params.contains_key("Commented") {
+            set_p(block, "Commented", "off");
+        }
         if let (Some(old_child), Some(new_child)) = (&old.system, &new.system) {
             if let Some(child_xml) = block.children.iter_mut().find_map(|n| match n {
                 XmlNode::Element(e) if e.name == "System" && e.attr("Ref").is_none() => Some(e),
@@ -259,7 +281,7 @@ fn patch_system(
         xml.children
             .retain(|n| !matches!(n, XmlNode::Element(e) if e.name == "Line"));
         for line in &after.lines {
-            for e in line_elements(line, sid_map) {
+            for e in line_elements(line, sid_map, after) {
                 xml.push(e);
             }
         }

@@ -16,8 +16,11 @@ use sim_core::library::{fill_default_params, new_block, spec};
 use sim_core::model::{Model, System};
 use sim_core::path::SystemPath;
 use sim_runner::{RunStatus, SimResults};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+/// Most lines kept in the run log; older lines are dropped.
+pub const MAX_RUN_LOG_LINES: usize = 10_000;
 
 /// An open model.
 pub struct Document {
@@ -77,14 +80,22 @@ pub struct AppState {
     pub pending_system_copy: Option<String>,
     pub param_dialog: Option<ParamDialogState>,
     pub settings_dialog: Option<SettingsDialogState>,
+    /// Model Variables dialog, when open (#157).
+    pub variables_dialog: Option<crate::dialogs::variables::VariablesDialog>,
     pub quick_insert: Option<QuickInsertState>,
     pub confirm: Option<PendingAction>,
     pub sim: SimSession,
     pub diagnostics: Vec<Diagnostic>,
     pub results: Option<SimResults>,
+    /// Series of each open Scope extracted from `results`, built on first use and
+    /// cleared whenever `results` changes (#214).
+    scope_cache: std::collections::BTreeMap<BlockId, Vec<crate::scope::ScopeSeries>>,
+    /// Incremented whenever `results` changes; keys the Scope decimation caches.
+    pub results_generation: u64,
     /// `revision` at the moment the run that produced `results` was started.
     pub results_revision: Option<u64>,
-    pub run_log: Vec<String>,
+    /// Output of the current or last run; at most [`MAX_RUN_LOG_LINES`] lines.
+    pub run_log: std::collections::VecDeque<String>,
     pub open_scopes: BTreeSet<BlockId>,
     pub scope_reset: bool,
     pub code_view: Option<CodeViewState>,
@@ -132,13 +143,16 @@ impl AppState {
             pending_system_copy: None,
             param_dialog: None,
             settings_dialog: None,
+            variables_dialog: None,
             quick_insert: None,
             confirm: None,
             sim: SimSession::new(),
             diagnostics: vec![],
             results: None,
+            scope_cache: Default::default(),
+            results_generation: 0,
             results_revision: None,
-            run_log: vec![],
+            run_log: Default::default(),
             open_scopes: BTreeSet::new(),
             scope_reset: false,
             code_view: None,
@@ -304,6 +318,47 @@ impl AppState {
         }
     }
 
+    /// Opens the Model Variables dialog with the document's variables.
+    pub fn open_variables_dialog(&mut self) {
+        self.variables_dialog = Some(crate::dialogs::variables::VariablesDialog::new(
+            &self.doc.model.variables,
+        ));
+    }
+
+    /// Reads `path` and adds its assignments to the open Model Variables dialog (#158).
+    pub fn import_m_into_variables_dialog(&mut self, path: &Path) -> Result<(), String> {
+        let Some(d) = self.variables_dialog.as_mut() else {
+            return Ok(());
+        };
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        let m = sim_core::workspace::parse_m_assignments(&String::from_utf8_lossy(&bytes));
+        let file = path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        d.import_m(&file, &m);
+        Ok(())
+    }
+
+    /// Model Variables dialog button pressed.
+    pub fn variables_dialog_press(&mut self, b: DialogButton) {
+        let Some(d) = self.variables_dialog.as_mut() else {
+            return;
+        };
+        match d.press(b) {
+            DialogOutcome::KeepOpen => {}
+            DialogOutcome::Close => self.variables_dialog = None,
+            DialogOutcome::CloseAndExecute(c) => {
+                self.variables_dialog = None;
+                self.execute(c);
+            }
+            DialogOutcome::Execute(c) => {
+                self.execute(c);
+            }
+        }
+    }
+
     /// Settings dialog button pressed.
     pub fn settings_dialog_press(&mut self, b: DialogButton) {
         let Some(d) = self.settings_dialog.as_mut() else {
@@ -381,8 +436,15 @@ impl AppState {
             return;
         }
         let p = copy_selection(self.current_system(), &self.canvas.selection.blocks);
-        self.pending_system_copy = Some(payload_to_text(&p));
-        self.status = format!("Copied {} block(s)", p.blocks.len());
+        match payload_to_text(&p) {
+            Ok(text) => {
+                self.pending_system_copy = Some(text);
+                self.status = format!("Copied {} block(s)", p.blocks.len());
+            }
+            Err(e) => {
+                self.status = format!("Copied {} block(s); system clipboard: {e}", p.blocks.len())
+            }
+        }
         self.clipboard = Some(p);
     }
 
@@ -456,7 +518,7 @@ impl AppState {
         let viewport = self.canvas.viewport;
         self.canvas = CanvasController::new();
         self.canvas.viewport = viewport;
-        self.results = None;
+        self.set_results(None);
         self.results_revision = None;
         self.run_started_revision = None;
         self.diagnostics.clear();
@@ -551,6 +613,73 @@ impl AppState {
         Ok(())
     }
 
+    /// Appends lines to the run log, dropping the oldest beyond [`MAX_RUN_LOG_LINES`].
+    pub fn push_run_log(&mut self, lines: impl IntoIterator<Item = String>) {
+        self.run_log.extend(lines);
+        let excess = self.run_log.len().saturating_sub(MAX_RUN_LOG_LINES);
+        self.run_log.drain(..excess);
+    }
+
+    /// Model variables of the document, evaluated; empty when they do not evaluate
+    /// (the errors are shown by model validation).
+    pub fn workspace(&self) -> sim_core::workspace::Workspace {
+        sim_core::workspace::Workspace::from_definitions(&self.doc.model.variables)
+            .unwrap_or_else(|_| sim_core::workspace::Workspace::new())
+    }
+
+    /// Replaces the simulation results and drops everything derived from them.
+    pub fn set_results(&mut self, results: Option<SimResults>) {
+        self.results = results;
+        self.scope_cache.clear();
+        self.results_generation = self.results_generation.wrapping_add(1);
+    }
+
+    /// Last values of the Display blocks in the current results, by block (#172).
+    pub fn display_values(&self) -> BTreeMap<BlockId, Vec<f64>> {
+        let mut out: BTreeMap<BlockId, Vec<f64>> = BTreeMap::new();
+        let Some(results) = self.results.as_ref() else {
+            return out;
+        };
+        let sys = self.current_system();
+        for ch in &results.channels {
+            let sid = BlockId(ch.block_sid);
+            let is_display = sys
+                .blocks
+                .iter()
+                .any(|b| b.sid == sid && b.block_type == "Display");
+            if let (true, Some(v)) = (is_display, ch.values.last()) {
+                out.entry(sid).or_default().push(*v);
+            }
+        }
+        out
+    }
+
+    /// All points of Scope `sid` from the current results; computed once per result set.
+    pub fn scope_series_cached(&mut self, sid: BlockId) -> &[crate::scope::ScopeSeries] {
+        let Some(results) = self.results.as_ref() else {
+            return &[];
+        };
+        self.scope_cache
+            .entry(sid)
+            .or_insert_with(|| crate::scope::scope_series(results, sid))
+    }
+
+    /// Text of the unsaved-changes dialog for the pending action; None when no dialog is open.
+    pub fn confirm_message(&self) -> Option<String> {
+        let name = &self.doc.model.name;
+        let what = match self.confirm.as_ref()? {
+            PendingAction::New => "creating a new model",
+            PendingAction::Open(_) => "opening another model",
+            PendingAction::Quit => "closing",
+        };
+        Some(format!("Save changes to {name} before {what}?"))
+    }
+
+    /// True while a modal dialog is open; the canvas must ignore keyboard and pointer input.
+    pub fn modal_open(&self) -> bool {
+        self.confirm.is_some()
+    }
+
     /// Requests an action that may discard changes.
     pub fn request(&mut self, action: PendingAction) -> bool {
         if self.doc.history.is_dirty() {
@@ -633,13 +762,13 @@ impl AppState {
     pub fn poll_sim(&mut self) {
         match self.sim.poll() {
             SimUpdate::None => {}
-            SimUpdate::Log(l) => self.run_log.extend(l),
+            SimUpdate::Log(l) => self.push_run_log(l),
             SimUpdate::Done {
                 results,
                 summary,
                 log,
             } => {
-                self.run_log.extend(log);
+                self.push_run_log(log);
                 self.status = match &summary.status {
                     RunStatus::Succeeded if summary.error.is_none() => {
                         format!(
@@ -658,7 +787,7 @@ impl AppState {
                     self.show_bottom = true;
                 }
                 if results.is_some() {
-                    self.results = results;
+                    self.set_results(results);
                     self.results_revision = self.run_started_revision;
                     self.scope_reset = true;
                     if self.open_scopes.is_empty() {

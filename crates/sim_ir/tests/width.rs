@@ -88,7 +88,8 @@ fn constant_gain_vector_keeps_the_width() {
     );
     assert_eq!(w(&m, 1, 1), 3);
     assert_eq!(w(&m, 2, 1), 3);
-    assert!(code(&m).contains(&E_UNSUPPORTED_FEATURE.to_string()));
+    // Vector code generation is supported since #162.
+    assert!(code(&m).is_empty());
 }
 
 #[test]
@@ -128,7 +129,8 @@ fn mux_and_demux_split_widths() {
     for port in 1..=3 {
         assert_eq!(w(&m, 4, port), 1);
     }
-    assert!(code(&m).contains(&E_UNSUPPORTED_FEATURE.to_string()));
+    // Vector code generation is supported since #162.
+    assert!(code(&m).is_empty());
 }
 
 #[test]
@@ -294,4 +296,44 @@ fn scalar_models_keep_width_one() {
         let ir = sim_ir::compile(&m).unwrap_or_else(|f| panic!("{name}: {:?}", f.diagnostics));
         assert!(ir.ir.signals.iter().all(|s| s.width == 1), "{name}");
     }
+}
+
+#[test]
+fn vector_through_a_block_without_vector_codegen_is_rejected() {
+    let m = model(
+        vec![
+            blk(1, "Constant", &[("Value", "[1 -2]")]),
+            blk(2, "Signum", &[]),
+            blk(3, "Scope", &[]),
+        ],
+        &[(1, 1, 2, 1), (2, 1, 3, 1)],
+    );
+    assert!(code(&m).contains(&E_UNSUPPORTED_FEATURE.to_string()));
+}
+
+#[test]
+fn integrator_initial_condition_must_match_the_input_width() {
+    let m = model(
+        vec![
+            blk(1, "Constant", &[("Value", "[1 2 3]")]),
+            blk(2, "Integrator", &[("InitialCondition", "[0 0]")]),
+            blk(3, "Scope", &[]),
+        ],
+        &[(1, 1, 2, 1), (2, 1, 3, 1)],
+    );
+    assert!(code(&m).contains(&sim_core::diag::codes::E_DIMENSION.to_string()));
+}
+
+#[test]
+fn vector_initial_condition_sets_the_state_count() {
+    let m = model(
+        vec![
+            blk(1, "Constant", &[("Value", "1")]),
+            blk(2, "Integrator", &[("InitialCondition", "[0 1]")]),
+            blk(3, "Scope", &[]),
+        ],
+        &[(1, 1, 2, 1), (2, 1, 3, 1)],
+    );
+    let ir = sim_ir::compile(&m).unwrap().ir;
+    assert_eq!(ir.num_cont_states, 2);
 }

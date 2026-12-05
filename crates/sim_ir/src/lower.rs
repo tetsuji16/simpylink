@@ -1,10 +1,13 @@
 //! Block lowering: parameter evaluation into IrBlockKind.
 use crate::realize::tf_to_ss;
-use crate::types::{IrBlockKind, LogicOp, MathOp, RelOp, SampleTime, SqrtOp, TrigOp};
+use crate::types::{
+    DtcConv, DtcRound, Extrap1, Interp1, IrBlockKind, LogicOp, MathOp, RelOp, SampleTime, SqrtOp,
+    TrigOp,
+};
 use sim_core::diag::{codes::*, Diagnostic, Location};
 use sim_core::expr::{parse_value_in, Matrix};
 use sim_core::library::{
-    demux_widths, parse_sample_time_value, product_ops, sum_signs, SampleTimeParam,
+    demux_widths, parse_sample_time_value_in, product_ops, sum_signs, SampleTimeParam,
 };
 use sim_core::model::Block;
 use sim_core::path::SystemPath;
@@ -20,7 +23,12 @@ pub struct Lowered {
 
 /// Parses a sample time parameter.
 pub fn parse_sample_time(src: &str) -> Result<Option<SampleTime>, String> {
-    match parse_sample_time_value(src).map_err(|_| format!("invalid sample time '{src}'"))? {
+    parse_sample_time_in(src, &Workspace::new())
+}
+
+/// Parses a sample time parameter; identifiers are looked up in `ws` (#155).
+pub fn parse_sample_time_in(src: &str, ws: &Workspace) -> Result<Option<SampleTime>, String> {
+    match parse_sample_time_value_in(src, ws).map_err(|_| format!("invalid sample time '{src}'"))? {
         SampleTimeParam::Inherited => Ok(None),
         SampleTimeParam::Continuous => Ok(Some(SampleTime::Continuous)),
         SampleTimeParam::Constant => Ok(Some(SampleTime::Constant)),
@@ -37,6 +45,21 @@ struct L<'a> {
 }
 
 impl L<'_> {
+    /// `InitialCondition` as (first element, all elements when there are two or more).
+    fn initial_condition(&self) -> Result<(f64, Option<Vec<f64>>), Diagnostic> {
+        let v = parse_value_in(self.raw("InitialCondition")?, self.ws)
+            .map_err(|e| self.eval_err("InitialCondition", e))?;
+        if let Some(s) = v.as_scalar() {
+            if !s.is_finite() {
+                return Err(self.domain("InitialCondition must be finite"));
+            }
+            return Ok((s, None));
+        }
+        match v.as_vector() {
+            Some(xs) if !xs.is_empty() && xs.iter().all(|x| x.is_finite()) => Ok((xs[0], Some(xs))),
+            _ => Err(self.domain("InitialCondition must be a finite scalar or vector")),
+        }
+    }
     fn raw(&self, name: &str) -> Result<&str, Diagnostic> {
         self.b.params.get(name).map(String::as_str).ok_or_else(|| {
             Diagnostic::error(
@@ -93,12 +116,47 @@ impl L<'_> {
     fn st(&self) -> Result<Option<SampleTime>, Diagnostic> {
         match self.b.params.get("SampleTime") {
             None => Ok(None),
-            Some(s) => parse_sample_time(s).map_err(|e| self.eval_err("SampleTime", e)),
+            Some(s) => parse_sample_time_in(s, self.ws).map_err(|e| self.eval_err("SampleTime", e)),
         }
     }
     fn text(&self, name: &str) -> Result<&str, Diagnostic> {
         self.raw(name)
     }
+}
+
+/// The conversion for an `OutDataTypeStr`, or `None` for a type computed as double
+/// with a warning (fixdt, int64, buses, names, …) (#172).
+pub fn dtc_conv(ty: &str, rnd: &str, saturate: bool) -> Option<DtcConv> {
+    let ty = ty.trim();
+    if ty.starts_with("Inherit:") || ty == "double" || ty == "single" {
+        return Some(DtcConv::PassThrough);
+    }
+    if ty == "boolean" {
+        return Some(DtcConv::Boolean);
+    }
+    let (signed, bits) = match ty {
+        "int8" => (true, 8),
+        "int16" => (true, 16),
+        "int32" => (true, 32),
+        "uint8" => (false, 8),
+        "uint16" => (false, 16),
+        "uint32" => (false, 32),
+        _ => return None,
+    };
+    let round = match rnd {
+        "Floor" => DtcRound::Floor,
+        "Ceiling" => DtcRound::Ceiling,
+        "Nearest" => DtcRound::Nearest,
+        "Round" => DtcRound::Round,
+        "Convergent" => DtcRound::Convergent,
+        _ => DtcRound::Zero,
+    };
+    Some(DtcConv::Int {
+        bits,
+        signed,
+        round,
+        saturate,
+    })
 }
 
 fn dims(m: &Matrix) -> String {
@@ -329,6 +387,74 @@ pub fn lower_block_in(
             )
         }
         "Scope" => (IrBlockKind::Scope, None),
+        "Lookup_n-D" => {
+            if l.scalar("NumberOfTableDimensions")? != 1.0 {
+                return Err(l.unsupported("only 1-D lookup tables are supported"));
+            }
+            let interp = match l.text("InterpMethod")? {
+                "Linear point-slope" | "Linear Lagrange" => Interp1::Linear,
+                "Flat" => Interp1::Flat,
+                "Nearest" => Interp1::Nearest,
+                "Above" => Interp1::Above,
+                other => {
+                    return Err(
+                        l.unsupported(format!("interpolation method '{other}' is not supported"))
+                    )
+                }
+            };
+            let extrap = match l.text("ExtrapMethod")? {
+                "Linear" => Extrap1::Linear,
+                "Clip" => Extrap1::Clip,
+                other => {
+                    return Err(
+                        l.unsupported(format!("extrapolation method '{other}' is not supported"))
+                    )
+                }
+            };
+            let bp = l.vector("BreakpointsForDimension1")?;
+            let table = l.vector("Table")?;
+            if bp.len() != table.len() || bp.len() < 2 {
+                return Err(
+                    l.domain("breakpoints and table must have the same length of at least 2")
+                );
+            }
+            if bp.iter().chain(&table).any(|v| !v.is_finite()) {
+                return Err(l.domain("breakpoints and table must be finite"));
+            }
+            if bp.windows(2).any(|w| w[1] <= w[0]) {
+                return Err(l.domain("breakpoints must be strictly increasing"));
+            }
+            (
+                IrBlockKind::Lookup1D {
+                    bp,
+                    table,
+                    interp,
+                    extrap,
+                },
+                l.st()?,
+            )
+        }
+        "Display" => (IrBlockKind::Display, None),
+        "ToWorkspace" => {
+            let variable = l.text("VariableName")?.trim().to_string();
+            if variable.is_empty() {
+                return Err(l.domain("variable name must not be empty"));
+            }
+            (IrBlockKind::ToWorkspace { variable }, None)
+        }
+        "DataTypeConversion" => {
+            let conv = dtc_conv(
+                l.text("OutDataTypeStr")?,
+                l.text("RndMeth")?,
+                l.text("SaturateOnIntegerOverflow")? == "on",
+            );
+            (
+                IrBlockKind::DataTypeConversion {
+                    conv: conv.unwrap_or(DtcConv::PassThrough),
+                },
+                l.st()?,
+            )
+        }
         "Terminator" => (IrBlockKind::Terminator, None),
         "Outport" if is_root => {
             let port = l
@@ -342,8 +468,9 @@ pub fn lower_block_in(
             return Err(l.unsupported("root-level Inport (external inputs) is not supported yet"));
         }
         "Integrator" => (
-            IrBlockKind::Integrator {
-                x0: l.scalar("InitialCondition")?,
+            {
+                let (x0, x0_vec) = l.initial_condition()?;
+                IrBlockKind::Integrator { x0, x0_vec }
             },
             cont,
         ),
@@ -389,19 +516,77 @@ pub fn lower_block_in(
             )
         }
         "UnitDelay" => (
-            IrBlockKind::UnitDelay {
-                x0: l.scalar("InitialCondition")?,
+            {
+                let (x0, x0_vec) = l.initial_condition()?;
+                IrBlockKind::UnitDelay { x0, x0_vec }
             },
             l.st()?,
         ),
+        "Delay" => {
+            if l.text("DelayLengthSource")? != "Dialog"
+                || l.text("InitialConditionSource")? != "Dialog"
+            {
+                return Err(l.unsupported(
+                    "Delay with a delay length or initial condition input port is not supported",
+                ));
+            }
+            let len = l.scalar("DelayLength")?;
+            if !(len.is_finite() && len >= 0.0 && len.fract() == 0.0) || len > 1e6 {
+                return Err(l.domain("delay length must be a non-negative integer"));
+            }
+            let v = parse_value_in(l.raw("InitialCondition")?, l.ws)
+                .map_err(|e| l.eval_err("InitialCondition", e))?;
+            let Some(x0) = v.as_scalar() else {
+                return Err(l.unsupported("vector initial conditions of Delay are not supported"));
+            };
+            if !x0.is_finite() {
+                return Err(l.domain("InitialCondition must be finite"));
+            }
+            (
+                IrBlockKind::Delay {
+                    n: len as usize,
+                    x0,
+                },
+                l.st()?,
+            )
+        }
+        "DiscreteTransferFcn" => {
+            let den = l.vector("Denominator")?;
+            if den.first().is_none_or(|d| *d == 0.0) {
+                return Err(l.domain("the leading denominator coefficient must not be zero"));
+            }
+            let (a, b, c, d) = tf_to_ss(&l.vector("Numerator")?, &den).map_err(|e| l.domain(e))?;
+            let n = a.rows;
+            let x0v = parse_value_in(l.raw("InitialStates")?, l.ws)
+                .map_err(|e| l.eval_err("InitialStates", e))?;
+            let x0 = match (x0v.as_scalar(), x0v.as_vector()) {
+                (Some(s), _) => vec![s; n],
+                (None, Some(v)) if v.len() == n => v,
+                _ => {
+                    return Err(Diagnostic::error(
+                        E_DIMENSION,
+                        format!(
+                            "'{}': InitialStates must be a scalar or have {n} elements",
+                            l.b.name
+                        ),
+                        l.loc.clone(),
+                    ))
+                }
+            };
+            (IrBlockKind::DiscreteTransferFcn { a, b, c, d, x0 }, l.st()?)
+        }
         "DiscreteIntegrator" => {
             if l.text("IntegratorMethod")? != "Integration: Forward Euler" {
                 return Err(l.unsupported("only 'Integration: Forward Euler' is supported yet"));
             }
             (
-                IrBlockKind::DiscreteIntegrator {
-                    gain: l.scalar("gainval")?,
-                    x0: l.scalar("InitialCondition")?,
+                {
+                    let (x0, x0_vec) = l.initial_condition()?;
+                    IrBlockKind::DiscreteIntegrator {
+                        gain: l.scalar("gainval")?,
+                        x0,
+                        x0_vec,
+                    }
                 },
                 l.st()?,
             )
@@ -455,6 +640,49 @@ pub fn lower_block_in(
             )
         }
         "Clock" => (IrBlockKind::Clock, cont),
+        "DiscretePulseGenerator" => {
+            if l.text("PulseType")? != "Time based" {
+                return Err(l.unsupported("sample-based Pulse Generator is not supported yet"));
+            }
+            if l.text("TimeSource")? != "Use simulation time" {
+                return Err(l.unsupported(
+                    "Pulse Generator with an external time signal is not supported yet",
+                ));
+            }
+            let period = l.scalar("Period")?;
+            let width_frac = l.scalar("PulseWidth")? / 100.0;
+            let amplitude = l.scalar("Amplitude")?;
+            let delay = l.scalar("PhaseDelay")?;
+            if !(period.is_finite() && period > 0.0) {
+                return Err(l.domain("period must be a positive finite number"));
+            }
+            if !(width_frac > 0.0 && width_frac < 1.0) {
+                return Err(l.domain("pulse width must be between 0 and 100 percent (exclusive)"));
+            }
+            if !(amplitude.is_finite() && delay.is_finite()) {
+                return Err(l.domain("amplitude and phase delay must be finite"));
+            }
+            (
+                IrBlockKind::Pulse {
+                    amplitude,
+                    period,
+                    width_frac,
+                    delay,
+                },
+                cont,
+            )
+        }
+        "Ramp" => {
+            let (slope, start, x0) = (
+                l.scalar("slope")?,
+                l.scalar("start")?,
+                l.scalar("InitialOutput")?,
+            );
+            if !(slope.is_finite() && start.is_finite() && x0.is_finite()) {
+                return Err(l.domain("slope, start time and initial output must be finite"));
+            }
+            (IrBlockKind::Ramp { slope, start, x0 }, cont)
+        }
         other => {
             return Err(Diagnostic::error(
                 E_UNSUPPORTED_BLOCK,

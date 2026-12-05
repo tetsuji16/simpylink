@@ -287,6 +287,7 @@ mod tests {
             name: "Scope/1".into(),
             block_sid: 3,
             port: 1,
+            element: None,
             values,
         }
     }

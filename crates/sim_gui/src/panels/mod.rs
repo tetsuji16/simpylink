@@ -375,15 +375,29 @@ pub fn settings_dialog(ctx: &egui::Context, st: &mut AppState) {
                 egui::ComboBox::from_id_salt("solver")
                     .selected_text(solver_name(d.solver))
                     .show_ui(ui, |ui| {
-                        for s in [
-                            SolverKind::Auto,
-                            SolverKind::Ode45,
-                            SolverKind::Ode23,
-                            SolverKind::Ode15s,
-                        ] {
+                        for s in SolverKind::ALL {
                             ui.selectable_value(&mut d.solver, s, solver_name(s));
                         }
                     });
+                ui.end_row();
+                // Fixed-step size: only meaningful for fixed-step solvers (#160).
+                ui.label("Fixed-step size");
+                ui.vertical(|ui| {
+                    ui.add_enabled(
+                        d.solver.is_fixed_step(),
+                        egui::TextEdit::singleline(&mut d.fixed_step).hint_text("auto"),
+                    );
+                    if let Some(e) = d.errors.get("fixed_step") {
+                        ui.label(RichText::new(e).color(ERR));
+                    }
+                });
+                ui.end_row();
+                // Zero crossings are only located by variable-step solvers (#165).
+                ui.label("Zero-crossing detection");
+                ui.add_enabled(
+                    !d.solver.is_fixed_step(),
+                    egui::Checkbox::without_text(&mut d.zero_crossing),
+                );
                 ui.end_row();
             });
             ui.label(
@@ -476,27 +490,28 @@ pub fn quick_insert(ctx: &egui::Context, st: &mut AppState, canvas_origin: egui:
 /// "Save changes?" confirmation. Returns true if the user picked "Save" (the caller shows the save dialog).
 pub fn confirm_dialog(ctx: &egui::Context, st: &mut AppState) -> Option<PendingAction> {
     let pending = st.confirm.clone()?;
+    let message = st.confirm_message()?;
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        st.confirm = None;
+        return None;
+    }
     let mut save = None;
-    egui::Window::new("Save changes?")
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.label(format!(
-                "Save changes to '{}' before closing?",
-                st.doc.model.name
-            ));
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
-                    save = Some(pending.clone());
-                }
-                if ui.button("Don't Save").clicked() {
-                    st.perform(pending.clone());
-                }
-                if ui.button("Cancel").clicked() {
-                    st.confirm = None;
-                }
-            });
+    // A modal blocks pointer input to everything behind it (#213).
+    egui::Modal::new(egui::Id::new("save_changes_modal")).show(ctx, |ui| {
+        ui.heading("Save changes?");
+        ui.label(message);
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                save = Some(pending.clone());
+            }
+            if ui.button("Don't Save").clicked() {
+                st.perform(pending.clone());
+            }
+            if ui.button("Cancel").clicked() {
+                st.confirm = None;
+            }
         });
+    });
     save
 }
 
@@ -520,8 +535,22 @@ pub fn message_windows(ctx: &egui::Context, st: &mut AppState) {
                 egui::ScrollArea::vertical()
                     .max_height(300.0)
                     .show(ui, |ui| {
+                        // Preserved and Dropped items get their own headings (#178).
+                        let mut section = "";
                         for l in lines {
-                            ui.label(l);
+                            let (heading, text) = if let Some(t) = l.strip_prefix("[Preserved] ") {
+                                ("Preserved (kept unchanged on export)", t)
+                            } else if let Some(t) = l.strip_prefix("[Dropped] ") {
+                                ("Dropped (lost on export)", t)
+                            } else {
+                                ("", l.as_str())
+                            };
+                            if heading != section && !heading.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new(heading).strong());
+                            }
+                            section = heading;
+                            ui.label(text);
                         }
                     });
             });

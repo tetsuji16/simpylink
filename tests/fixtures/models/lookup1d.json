@@ -1,0 +1,232 @@
+{
+  "format": "simpylink-model",
+  "format_version": 1,
+  "name": "lookup1d",
+  "config": {
+    "start_time": 0.0,
+    "stop_time": 2.5,
+    "solver": "auto",
+    "rel_tol": 0.001,
+    "abs_tol": 1e-6,
+    "max_step": null,
+    "output_step": 0.5
+  },
+  "next_sid": 7,
+  "next_line_id": 6,
+  "root": {
+    "blocks": [
+      {
+        "sid": 1,
+        "block_type": "Clock",
+        "name": "Clock",
+        "position": [
+          30.0,
+          100.0,
+          60.0,
+          130.0
+        ],
+        "orientation": "right",
+        "params": {}
+      },
+      {
+        "sid": 2,
+        "block_type": "Lookup_n-D",
+        "name": "1-D Lookup Table",
+        "position": [
+          130.0,
+          30.0,
+          180.0,
+          70.0
+        ],
+        "orientation": "right",
+        "params": {
+          "BreakpointsForDimension1": "[0 1 2]",
+          "ExtrapMethod": "Linear",
+          "InterpMethod": "Linear point-slope",
+          "NumberOfTableDimensions": "1",
+          "SampleTime": "-1",
+          "Table": "[0 10 40]"
+        }
+      },
+      {
+        "sid": 3,
+        "block_type": "Lookup_n-D",
+        "name": "1-D Lookup Table1",
+        "position": [
+          130.0,
+          90.0,
+          180.0,
+          130.0
+        ],
+        "orientation": "right",
+        "params": {
+          "BreakpointsForDimension1": "[0 1 2]",
+          "ExtrapMethod": "Clip",
+          "InterpMethod": "Linear point-slope",
+          "NumberOfTableDimensions": "1",
+          "SampleTime": "-1",
+          "Table": "[0 10 40]"
+        }
+      },
+      {
+        "sid": 4,
+        "block_type": "Lookup_n-D",
+        "name": "1-D Lookup Table2",
+        "position": [
+          130.0,
+          150.0,
+          180.0,
+          190.0
+        ],
+        "orientation": "right",
+        "params": {
+          "BreakpointsForDimension1": "[0 1 2]",
+          "ExtrapMethod": "Clip",
+          "InterpMethod": "Flat",
+          "NumberOfTableDimensions": "1",
+          "SampleTime": "-1",
+          "Table": "[0 10 40]"
+        }
+      },
+      {
+        "sid": 5,
+        "block_type": "Lookup_n-D",
+        "name": "1-D Lookup Table3",
+        "position": [
+          130.0,
+          210.0,
+          180.0,
+          250.0
+        ],
+        "orientation": "right",
+        "params": {
+          "BreakpointsForDimension1": "[0 1 2]",
+          "ExtrapMethod": "Clip",
+          "InterpMethod": "Nearest",
+          "NumberOfTableDimensions": "1",
+          "SampleTime": "-1",
+          "Table": "[0 10 40]"
+        }
+      },
+      {
+        "sid": 6,
+        "block_type": "Scope",
+        "name": "Scope",
+        "position": [
+          230.0,
+          100.0,
+          260.0,
+          132.0
+        ],
+        "orientation": "right",
+        "params": {
+          "NumInputPorts": "4"
+        }
+      }
+    ],
+    "lines": [
+      {
+        "id": 1,
+        "src": {
+          "block": 1,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 2,
+          "port": 1
+        },
+        "branches": [
+          {
+            "tap": {
+              "segment": 0,
+              "t": 0.2
+            },
+            "points": [],
+            "dst": {
+              "block": 3,
+              "port": 1
+            },
+            "branches": []
+          },
+          {
+            "tap": {
+              "segment": 0,
+              "t": 0.4
+            },
+            "points": [],
+            "dst": {
+              "block": 4,
+              "port": 1
+            },
+            "branches": []
+          },
+          {
+            "tap": {
+              "segment": 0,
+              "t": 0.6000000000000001
+            },
+            "points": [],
+            "dst": {
+              "block": 5,
+              "port": 1
+            },
+            "branches": []
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "src": {
+          "block": 2,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 6,
+          "port": 1
+        },
+        "branches": []
+      },
+      {
+        "id": 3,
+        "src": {
+          "block": 3,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 6,
+          "port": 2
+        },
+        "branches": []
+      },
+      {
+        "id": 4,
+        "src": {
+          "block": 4,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 6,
+          "port": 3
+        },
+        "branches": []
+      },
+      {
+        "id": 5,
+        "src": {
+          "block": 5,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 6,
+          "port": 4
+        },
+        "branches": []
+      }
+    ]
+  }
+}

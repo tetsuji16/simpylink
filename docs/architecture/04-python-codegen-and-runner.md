@@ -20,6 +20,7 @@
 | ヘッダ | shebang、docstring（Model 名、Generator 版）、import |
 | `MODEL_NAME` | `MODEL_NAME = "<model_name>"`（JSON 文字列エスケープ） |
 | Simulation settings | START_TIME, STOP_TIME, OUTPUT_STEP, SOLVER, REL_TOL, ABS_TOL, MAX_STEP, FIXED_STEP（可変ステップは `None`、固定ステップは具体値） |
+| Model variables | モデル変数があるときだけ。`MODEL_VARIABLES = { "名前": 値,  # 名前 = 式 }`（名前順、スカラーは float、行列は行のリスト）。情報表示のみで計算には使わない（パラメータ定数は評価済みの値で出る、#156） |
 | Block parameters | 実行順ではなく **sid 昇順** に `# <name> (SID n)` + 定数。パラメータの無いブロックは出力しない |
 | States, rates and logging | NUM_CONT_STATES, X0, NUM_DISC_STATES, D0, DISCRETE_RATES, BREAKPOINTS, LOG_CHANNELS |
 | `compute_outputs(t, x, d, t_seg)` | 実行順に `# <name> (SID n)` + 代入文。出力の無いブロック（Scope, Outport）は出力しない。最後に全信号の dict を返す（キーは実行順） |
@@ -299,6 +300,8 @@ time,Scope/1
   ]
 }
 ```
+幅 n > 1 のベクトル信号（#164）は n 個のチャネルに展開する。名前は `"{既存名}({k})"`（k = 1..n、MATLAB と同じ 1 始まり）で、`"element": k` を持つ。例：`{"name": "Scope/1(2)", "block_sid": 3, "port": 1, "element": 2}`。幅 1 のチャネルは `element` キーを出さない（古い meta は `element` なしとして読む）。
+
 失敗時：`"status": "error"`、`"error": "SimulationError: solver failed ..."`、`num_samples: 0`、CSV はヘッダ行のみ。
 
 ## 6. Runner プロトコル（Rust → Python 子プロセス）
@@ -333,7 +336,7 @@ pub enum RunStatus { Succeeded, Failed { exit_code: Option<i32>, message: String
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunOutcome { pub status: RunStatus, pub stdout: Vec<String>, pub stderr: Vec<String>, pub elapsed: std::time::Duration }
 #[derive(Debug, Clone, PartialEq)]
-pub struct Channel { pub name: String, pub block_sid: u32, pub port: u32, pub values: Vec<f64> }
+pub struct Channel { pub name: String, pub block_sid: u32, pub port: u32, pub element: Option<u32>, pub values: Vec<f64> }
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimResults { pub model: String, pub time: Vec<f64>, pub channels: Vec<Channel> }
 #[derive(Debug, thiserror::Error)]

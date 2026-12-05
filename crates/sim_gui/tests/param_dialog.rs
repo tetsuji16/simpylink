@@ -189,7 +189,7 @@ fn demux_vector_with_too_many_outputs_is_rejected() {
     d.set_value(0, wide);
     assert_eq!(
         d.fields[0].error,
-        Some("Outputs must be at most 256".to_string())
+        Some("parameter Outputs must be at most 256".to_string())
     );
     assert_eq!(d.press(DialogButton::Ok), DialogOutcome::KeepOpen);
 

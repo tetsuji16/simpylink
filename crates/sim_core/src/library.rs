@@ -1,8 +1,9 @@
 //! Block library: specs, parameters, port counts and default names.
-use crate::expr::{parse_value, Value};
+use crate::expr::{parse_value, parse_value_in, Value};
 use crate::geom::{Point, Rect};
 use crate::ids::BlockId;
 use crate::model::{Block, Orientation, System};
+use crate::workspace::Workspace;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How a parameter string is validated.
@@ -65,7 +66,7 @@ pub struct BlockSpec {
 }
 
 /// Library headings in display order.
-pub const LIBRARIES: [&str; 9] = [
+pub const LIBRARIES: [&str; 11] = [
     "Sources",
     "Sinks",
     "Math Operations",
@@ -75,6 +76,8 @@ pub const LIBRARIES: [&str; 9] = [
     "Logic and Bit Operations",
     "Ports & Subsystems",
     "Signal Routing",
+    "Signal Attributes",
+    "Lookup Tables",
 ];
 
 const fn p(
@@ -280,7 +283,9 @@ fn logic_ports(p: &BTreeMap<String, String>) -> Result<PortCounts, String> {
 
 /// Output widths of a Demux: a scalar `Outputs` gives that many equal parts.
 pub fn demux_widths(outputs: &str) -> Result<Vec<usize>, String> {
-    let bad = || "Outputs must be a positive integer or a vector of positive integers".to_string();
+    let bad = || {
+        "parameter Outputs must be a positive integer or a vector of positive integers".to_string()
+    };
     let v = parse_value(outputs).map_err(|_| bad())?;
     let widths: Vec<usize> = match (v.as_scalar(), v.as_vector()) {
         (Some(p), _) => {
@@ -316,10 +321,10 @@ fn demux_ports(p: &BTreeMap<String, String>) -> Result<PortCounts, String> {
             Some(n) => n,
             None => widths.len() as f64,
         },
-        Err(_) => return Err("Outputs must be a positive integer or a vector".into()),
+        Err(_) => return Err("parameter Outputs must be a positive integer or a vector".into()),
     };
     if outputs > f64::from(MAX_PORTS) {
-        return Err(format!("Outputs must be at most {MAX_PORTS}"));
+        return Err(format!("parameter Outputs must be at most {MAX_PORTS}"));
     }
     let outputs = outputs as u32;
     Ok(PortCounts { inputs: 1, outputs })
@@ -434,7 +439,12 @@ static REGISTRY: &[BlockSpec] = &[
         display_name: "Subsystem",
         library: "Ports & Subsystems",
         default_size: (60.0, 40.0),
-        params: &[],
+        params: &[p(
+            "TreatAsAtomicUnit",
+            "Treat as atomic unit",
+            "off",
+            ParamKind::Enum(&["on", "off"]),
+        )],
         ports: ports_0_0,
         base_name: "Subsystem",
         description: "Virtual subsystem (ports follow its In/Out blocks)",
@@ -444,7 +454,7 @@ static REGISTRY: &[BlockSpec] = &[
         display_name: "Integrator",
         library: "Continuous",
         default_size: (30.0, 32.0),
-        params: &[p("InitialCondition", "Initial condition", "0", SCALAR)],
+        params: &[p("InitialCondition", "Initial condition", "0", VECTOR)],
         ports: ports_1_1,
         base_name: "Integrator",
         description: "Continuous-time integration",
@@ -484,7 +494,7 @@ static REGISTRY: &[BlockSpec] = &[
         library: "Discrete",
         default_size: (30.0, 30.0),
         params: &[
-            p("InitialCondition", "Initial condition", "0", SCALAR),
+            p("InitialCondition", "Initial condition", "0", VECTOR),
             p("SampleTime", "Sample time (-1 for inherited)", "-1", ST),
         ],
         ports: ports_1_1,
@@ -524,6 +534,48 @@ static REGISTRY: &[BlockSpec] = &[
         description: "Output the simulation time",
     },
     BlockSpec {
+        block_type: "DiscretePulseGenerator",
+        display_name: "Pulse Generator",
+        library: "Sources",
+        default_size: (30.0, 30.0),
+        params: &[
+            p(
+                "PulseType",
+                "Pulse type",
+                "Time based",
+                ParamKind::Enum(&["Time based", "Sample based"]),
+            ),
+            p(
+                "TimeSource",
+                "Time (t)",
+                "Use simulation time",
+                ParamKind::Enum(&["Use simulation time", "Use external signal"]),
+            ),
+            p("Amplitude", "Amplitude", "1", SCALAR),
+            p("Period", "Period (secs)", "10", SCALAR),
+            p("PulseWidth", "Pulse width (% of period)", "5", SCALAR),
+            p("PhaseDelay", "Phase delay (secs)", "0", SCALAR),
+            p("SampleTime", "Sample time (sample based only)", "1", ST),
+        ],
+        ports: ports_0_1,
+        base_name: "Pulse Generator",
+        description: "Rectangular pulses at regular intervals",
+    },
+    BlockSpec {
+        block_type: "Ramp",
+        display_name: "Ramp",
+        library: "Sources",
+        default_size: (30.0, 30.0),
+        params: &[
+            p("slope", "Slope", "1", SCALAR),
+            p("start", "Start time", "0", SCALAR),
+            p("InitialOutput", "Initial output", "0", SCALAR),
+        ],
+        ports: ports_0_1,
+        base_name: "Ramp",
+        description: "Signal that rises at a constant slope from the start time",
+    },
+    BlockSpec {
         block_type: "DiscreteIntegrator",
         display_name: "Discrete-Time Integrator",
         library: "Discrete",
@@ -540,7 +592,7 @@ static REGISTRY: &[BlockSpec] = &[
                 ]),
             ),
             p("gainval", "Gain value", "1.0", SCALAR),
-            p("InitialCondition", "Initial condition", "0", SCALAR),
+            p("InitialCondition", "Initial condition", "0", VECTOR),
             p("SampleTime", "Sample time (-1 for inherited)", "1", ST),
         ],
         ports: ports_1_1,
@@ -903,6 +955,156 @@ static REGISTRY: &[BlockSpec] = &[
         base_name: "Goto Tag Visibility",
         description: "Define the scope of a Goto tag",
     },
+    BlockSpec {
+        block_type: "Display",
+        display_name: "Display",
+        library: "Sinks",
+        default_size: (90.0, 30.0),
+        params: &[
+            p("Format", "Format", "short", ParamKind::Text),
+            p("Decimation", "Decimation", "1", ParamKind::Text),
+        ],
+        ports: ports_1_0,
+        base_name: "Display",
+        description: "Show the last value of the input (logged as a channel)",
+    },
+    BlockSpec {
+        block_type: "ToWorkspace",
+        display_name: "To Workspace",
+        library: "Sinks",
+        default_size: (60.0, 30.0),
+        params: &[
+            p("VariableName", "Variable name", "simout", ParamKind::Text),
+            p("SaveFormat", "Save format", "Timeseries", ParamKind::Text),
+            p("SampleTime", "Sample time (-1 for inherited)", "-1", ST),
+        ],
+        ports: ports_1_0,
+        base_name: "To Workspace",
+        description: "Log the input as a channel named after the variable",
+    },
+    BlockSpec {
+        block_type: "DataTypeConversion",
+        display_name: "Data Type Conversion",
+        library: "Signal Attributes",
+        default_size: (40.0, 30.0),
+        params: &[
+            p(
+                "OutDataTypeStr",
+                "Output data type",
+                "Inherit: Inherit via back propagation",
+                ParamKind::Text,
+            ),
+            p(
+                "RndMeth",
+                "Integer rounding mode",
+                "Zero",
+                ParamKind::Enum(&[
+                    "Zero",
+                    "Floor",
+                    "Ceiling",
+                    "Nearest",
+                    "Round",
+                    "Convergent",
+                    "Simplest",
+                ]),
+            ),
+            p(
+                "SaturateOnIntegerOverflow",
+                "Saturate on integer overflow",
+                "off",
+                ParamKind::Enum(&["on", "off"]),
+            ),
+        ],
+        ports: ports_1_1,
+        base_name: "Data Type Conversion",
+        description: "Convert the input to another data type (computed in double)",
+    },
+    BlockSpec {
+        block_type: "Lookup_n-D",
+        display_name: "1-D Lookup Table",
+        library: "Lookup Tables",
+        default_size: (50.0, 40.0),
+        params: &[
+            p("NumberOfTableDimensions", "Number of table dimensions", "1", SCALAR),
+            p(
+                "Table",
+                "Table data",
+                "[-0.9999092042625951 -0.999329299739067 -0.9950547536867305 -0.9640275800758169 -0.7615941559557649 0 0.7615941559557649 0.9640275800758169 0.9950547536867305 0.999329299739067 0.9999092042625951]",
+                VECTOR,
+            ),
+            p(
+                "BreakpointsForDimension1",
+                "Breakpoints 1",
+                "[-5 -4 -3 -2 -1 0 1 2 3 4 5]",
+                VECTOR,
+            ),
+            p(
+                "InterpMethod",
+                "Interpolation method",
+                "Linear point-slope",
+                ParamKind::Enum(&[
+                    "Linear point-slope",
+                    "Linear Lagrange",
+                    "Flat",
+                    "Nearest",
+                    "Above",
+                    "Cubic spline",
+                    "Akima spline",
+                ]),
+            ),
+            p(
+                "ExtrapMethod",
+                "Extrapolation method",
+                "Linear",
+                ParamKind::Enum(&["Linear", "Clip", "Cubic spline", "Akima spline"]),
+            ),
+            p("SampleTime", "Sample time (-1 for inherited)", "-1", ST),
+        ],
+        ports: ports_1_1,
+        base_name: "1-D Lookup Table",
+        description: "Linear interpolation in a 1-D table",
+    },
+    BlockSpec {
+        block_type: "Delay",
+        display_name: "Delay",
+        library: "Discrete",
+        default_size: (35.0, 34.0),
+        params: &[
+            p("DelayLength", "Delay length", "2", SCALAR),
+            p("InitialCondition", "Initial condition", "0.0", SCALAR),
+            p("SampleTime", "Sample time (-1 for inherited)", "-1", ST),
+            p(
+                "DelayLengthSource",
+                "Delay length source",
+                "Dialog",
+                ParamKind::Enum(&["Dialog", "Input port"]),
+            ),
+            p(
+                "InitialConditionSource",
+                "Initial condition source",
+                "Dialog",
+                ParamKind::Enum(&["Dialog", "Input port"]),
+            ),
+        ],
+        ports: ports_1_1,
+        base_name: "Delay",
+        description: "Delay the input by a fixed number of samples",
+    },
+    BlockSpec {
+        block_type: "DiscreteTransferFcn",
+        display_name: "Discrete Transfer Fcn",
+        library: "Discrete",
+        default_size: (65.0, 40.0),
+        params: &[
+            p("Numerator", "Numerator", "[1]", VECTOR),
+            p("Denominator", "Denominator", "[1 0.5]", VECTOR),
+            p("InitialStates", "Initial states", "0", VECTOR),
+            p("SampleTime", "Sample time (-1 for inherited)", "-1", ST),
+        ],
+        ports: ports_1_1,
+        base_name: "Discrete Transfer Fcn",
+        description: "Discrete transfer function num(z)/den(z)",
+    },
 ];
 
 /// All block specs.
@@ -952,12 +1154,17 @@ pub fn port_counts(block: &Block) -> Result<PortCounts, String> {
     (s.ports)(&block.params)
 }
 
-/// Validates a parameter string.
+/// Validates a parameter string (no model variables).
 pub fn validate_param(kind: ParamKind, value: &str) -> Result<(), String> {
+    validate_param_in(kind, value, &Workspace::new())
+}
+
+/// Validates a parameter string; identifiers are looked up in `ws` (#155).
+pub fn validate_param_in(kind: ParamKind, value: &str, ws: &Workspace) -> Result<(), String> {
     match kind {
         ParamKind::Text => Ok(()),
         ParamKind::Expr { shape } => {
-            let v = parse_value(value).map_err(|e| e.to_string())?;
+            let v = parse_value_in(value, ws).map_err(|e| e.to_string())?;
             match shape {
                 Shape::Scalar if v.as_scalar().is_none() => Err("expected a scalar".into()),
                 Shape::Vector if v.as_vector().map(|x| x.is_empty()).unwrap_or(true) => {
@@ -966,7 +1173,7 @@ pub fn validate_param(kind: ParamKind, value: &str) -> Result<(), String> {
                 _ => Ok(()),
             }
         }
-        ParamKind::SampleTime => parse_sample_time_value(value).map(|_| ()),
+        ParamKind::SampleTime => parse_sample_time_value_in(value, ws).map(|_| ()),
         ParamKind::SumSigns => sum_signs(value).map(|_| ()),
         ParamKind::ProductOps => product_ops(value).map(|_| ()),
         ParamKind::Enum(list) => {
@@ -992,10 +1199,15 @@ pub enum SampleTimeParam {
     Discrete { period: f64, offset: f64 },
 }
 
-/// Parses "-1", "0", "inf", "Ts" or "[Ts, offset]".
+/// Parses "-1", "0", "inf", "Ts" or "[Ts, offset]" (no model variables).
 pub fn parse_sample_time_value(src: &str) -> Result<SampleTimeParam, String> {
+    parse_sample_time_value_in(src, &Workspace::new())
+}
+
+/// Parses a sample time; identifiers such as `Ts` are looked up in `ws` (#155).
+pub fn parse_sample_time_value_in(src: &str, ws: &Workspace) -> Result<SampleTimeParam, String> {
     let bad = || "invalid sample time: use -1, 0, inf, Ts or [Ts, offset]".to_string();
-    let v = parse_value(src).map_err(|_| bad())?;
+    let v = parse_value_in(src, ws).map_err(|_| bad())?;
     if let Some(x) = v.as_scalar() {
         if x == -1.0 {
             return Ok(SampleTimeParam::Inherited);
@@ -1205,7 +1417,7 @@ mod tests {
         for raw in ["257", "1e9"] {
             assert_eq!(
                 pc(blk("Demux", &[("Outputs", raw)])),
-                Err("Outputs must be at most 256".into())
+                Err("parameter Outputs must be at most 256".into())
             );
         }
     }

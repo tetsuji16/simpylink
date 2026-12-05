@@ -155,6 +155,7 @@ fn roundtrip_fixtures() {
         "math_blocks",
         "subsystem_gain",
         "accumulator",
+        "pulse_ramp",
     ] {
         let m = fx(name);
         let bytes = write_slx_bytes(&m, None).unwrap();
@@ -375,23 +376,16 @@ fn new_and_preserved_exports_roundtrip_block_orientations() {
         new_orientations
     );
     let generated_package = read_package(&generated).unwrap();
+    // New packages keep the root system in system_root.xml (#177).
     let generated_root = parse_xml(
-        "simulink/blockdiagram.xml",
+        "simulink/systems/system_root.xml",
         &generated_package
-            .part("simulink/blockdiagram.xml")
+            .part("simulink/systems/system_root.xml")
             .unwrap()
             .data,
     )
     .unwrap();
-    let generated_system = generated_root
-        .root()
-        .unwrap()
-        .children_named("Model")
-        .next()
-        .unwrap()
-        .children_named("System")
-        .next()
-        .unwrap();
+    let generated_system = generated_root.root().unwrap();
     let encoded: Vec<_> = generated_system
         .children_named("Block")
         .map(|block| {
@@ -563,7 +557,8 @@ fn changed_lines_are_rebuilt_and_non_split_systems_are_patched() {
     let out = read_package(&write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap()).unwrap();
     let xml = String::from_utf8_lossy(&out.part("simulink/systems/system_root.xml").unwrap().data);
     assert!(!xml.contains("ZOrder"));
-    assert!(!xml.contains("Points"));
+    // Rebuilt lines keep their bend points since #176.
+    assert!(xml.contains("<P Name=\"Points\">[0, 20]</P>"));
     assert!(xml.contains("2#in:1"));
     assert!(!xml.contains("3#in:1"));
     assert_eq!(
@@ -836,16 +831,18 @@ fn opaque_port_counts_preserve_lines_and_aggregate_physical_connections() {
         !diagnostics.iter().any(|d| d.code == "E_PORT_OUT_OF_RANGE"),
         "{diagnostics:?}"
     );
+    // Physical connections are written back unchanged, so they are Preserved (#178).
     assert!(imp
         .report
-        .dropped
+        .preserved
         .iter()
-        .any(|d| d.contains("3 physical (Simscape) connections")));
+        .any(|d| d
+            .contains("3 physical connections are kept unless lines in this system are edited")));
     let out = write_slx_bytes(&imp.model, None).unwrap();
     let package = read_package(&out).unwrap();
     let xml = String::from_utf8_lossy(
         package
-            .part("simulink/blockdiagram.xml")
+            .part("simulink/systems/system_root.xml")
             .map(|p| p.data.as_slice())
             .unwrap_or_default(),
     );
@@ -880,4 +877,453 @@ fn relational_operator_entities_are_decoded() {
             .map(String::as_str),
         Some(">")
     );
+}
+
+// ---- #158: variables from PreLoadFcn / InitFcn scripts
+
+fn slx_with_init(init: &str) -> Vec<u8> {
+    let root = br#"<System>
+  <Block BlockType="Constant" Name="Constant" SID="1"><P Name="Position">[20, 20, 50, 50]</P><P Name="Value">2</P></Block>
+  <Block BlockType="Gain" Name="Gain" SID="2"><P Name="Position">[100, 20, 130, 50]</P><P Name="Gain">Kp</P></Block>
+  <Block BlockType="Scope" Name="Scope" SID="3"><P Name="Position">[240, 20, 270, 52]</P></Block>
+  <Line><P Name="Src">1#out:1</P><P Name="Dst">2#in:1</P></Line>
+  <Line><P Name="Src">2#out:1</P><P Name="Dst">3#in:1</P></Line>
+</System>"#;
+    let bd = format!(
+        r#"<ModelInformation><Model Name="m"><P Name="InitFcn">{init}</P></Model></ModelInformation>"#
+    );
+    make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/blockdiagram.xml", bd.as_bytes()),
+        ("simulink/systems/system_root.xml", root),
+    ])
+}
+
+#[test]
+fn init_fcn_script_variables_are_imported() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    std::fs::write(&p, slx_with_init("init_params;")).unwrap();
+    std::fs::write(d.path().join("init_params.m"), "Kp = 3;\n").unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert_eq!(
+        imp.model.variables,
+        std::collections::BTreeMap::from([("Kp".to_string(), "3".to_string())])
+    );
+    assert!(
+        imp.report
+            .info
+            .contains(&"imported 1 variables from init_params.m (0 lines skipped)".to_string()),
+        "{:?}",
+        imp.report
+    );
+    // The Gain parameter `Kp` now validates against the imported variable.
+    let d = sim_core::validate::validate_model(&imp.model);
+    assert!(!sim_core::diag::has_errors(&d), "{d:?}");
+}
+
+#[test]
+fn callback_that_is_not_a_script_warns() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    std::fs::write(&p, slx_with_init("disp('hi')")).unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert!(imp
+        .report
+        .warnings
+        .iter()
+        .any(|w| w.contains("callback InitFcn is not a script name")));
+}
+
+#[test]
+fn missing_script_warns_but_imports() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    std::fs::write(&p, slx_with_init("run('params/setup')")).unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert!(imp.model.variables.is_empty());
+    assert!(
+        imp.report.warnings.iter().any(|w| w
+            == "InitFcn script 'params/setup.m' not found next to the model; variables may be undefined"),
+        "{:?}",
+        imp.report.warnings
+    );
+}
+
+#[test]
+fn callback_script_names() {
+    assert_eq!(
+        sim_slx::map::callback_script("init;").as_deref(),
+        Some("init.m")
+    );
+    assert_eq!(
+        sim_slx::map::callback_script(" Code_ABS ").as_deref(),
+        Some("Code_ABS.m")
+    );
+    assert_eq!(
+        sim_slx::map::callback_script("run('a/b.m')").as_deref(),
+        Some("a/b.m")
+    );
+    assert_eq!(
+        sim_slx::map::callback_script("run( 'x' );").as_deref(),
+        Some("x.m")
+    );
+    assert_eq!(sim_slx::map::callback_script("disp('hi')"), None);
+    assert_eq!(sim_slx::map::callback_script("a = 1;"), None);
+}
+
+// ---- #160: fixed-step solver settings
+
+fn solver_slx(json: bool, solver: &str, step: &str) -> Vec<u8> {
+    let root: &[u8] = br#"<System><Block BlockType="Constant" Name="C" SID="1"/></System>"#;
+    if json {
+        let cfg = format!(
+            r#"{{"_properties":{{"Components":{{"_elements":[{{"_object_class":"Simulink.SolverCC","_properties":{{"SolverName":"{solver}","FixedStep":"{step}"}}}}]}}}}}}"#
+        );
+        make_zip(&[
+            ("[Content_Types].xml", CT),
+            ("simulink/systems/system_root.xml", root),
+            ("simulink/configSet0.json", cfg.as_bytes()),
+        ])
+    } else {
+        let cfg = format!(
+            r#"<ConfigSet><Object ClassName="Simulink.SolverCC"><P Name="SolverName">{solver}</P><P Name="FixedStep">{step}</P></Object></ConfigSet>"#
+        );
+        make_zip(&[
+            ("[Content_Types].xml", CT),
+            ("simulink/systems/system_root.xml", root),
+            ("simulink/configSet0.xml", cfg.as_bytes()),
+        ])
+    }
+}
+
+#[test]
+fn fixed_step_solver_settings_are_imported() {
+    use sim_core::model::SolverKind;
+    for json in [false, true] {
+        let imp = read_slx_bytes(&solver_slx(json, "ode4", "0.01"), "m").unwrap();
+        assert_eq!(
+            (imp.model.config.solver, imp.model.config.fixed_step),
+            (SolverKind::Ode4, Some(0.01)),
+            "json {json}"
+        );
+        assert!(imp.report.warnings.is_empty(), "{:?}", imp.report.warnings);
+
+        let imp = read_slx_bytes(&solver_slx(json, "FixedStepAuto", "auto"), "m").unwrap();
+        assert_eq!(
+            (imp.model.config.solver, imp.model.config.fixed_step),
+            (SolverKind::Ode3, None)
+        );
+        assert_eq!(
+            imp.report
+                .info
+                .iter()
+                .filter(|i| *i == "FixedStepAuto mapped to ode3")
+                .count(),
+            1
+        );
+
+        let imp = read_slx_bytes(&solver_slx(json, "ode8", "1e-3"), "m").unwrap();
+        assert_eq!(
+            (imp.model.config.solver, imp.model.config.fixed_step),
+            (SolverKind::Ode5, Some(0.001))
+        );
+        assert_eq!(
+            imp.report.warnings,
+            vec!["solver 'ode8' is not supported; using ode5".to_string()]
+        );
+
+        let imp = read_slx_bytes(&solver_slx(json, "ode1", "Ts"), "m").unwrap();
+        assert_eq!(imp.model.config.fixed_step, None);
+        assert!(imp
+            .report
+            .warnings
+            .contains(&"FixedStep 'Ts' is not a number; using auto".to_string()));
+    }
+}
+
+#[test]
+fn fixed_step_variable_is_evaluated_after_script_import() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    let root: &[u8] = br#"<System><Block BlockType="Constant" Name="C" SID="1"/></System>"#;
+    let cfg = br#"<ConfigSet><Object ClassName="Simulink.SolverCC"><P Name="SolverName">ode1</P><P Name="FixedStep">Ts</P></Object></ConfigSet>"#;
+    let bd = br#"<ModelInformation><Model Name="m"><P Name="PreLoadFcn">setup</P></Model></ModelInformation>"#;
+    std::fs::write(
+        &p,
+        make_zip(&[
+            ("[Content_Types].xml", CT),
+            ("simulink/blockdiagram.xml", bd),
+            ("simulink/systems/system_root.xml", root),
+            ("simulink/configSet0.xml", cfg),
+        ]),
+    )
+    .unwrap();
+    std::fs::write(d.path().join("setup.m"), "Ts = 0.02;").unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert_eq!(imp.model.config.fixed_step, Some(0.02));
+    assert!(imp.report.warnings.is_empty(), "{:?}", imp.report.warnings);
+}
+
+#[test]
+fn changed_solver_settings_are_written_back() {
+    use sim_core::model::SolverKind;
+    let imp = read_slx_bytes(&solver_slx(false, "ode4", "0.01"), "m").unwrap();
+    // Unchanged: the config part is byte-identical.
+    let out = write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap();
+    let before = imp
+        .preserved
+        .package
+        .part("simulink/configSet0.xml")
+        .unwrap();
+    assert_eq!(
+        read_package(&out)
+            .unwrap()
+            .part("simulink/configSet0.xml")
+            .unwrap()
+            .data,
+        before.data
+    );
+    let mut m = imp.model.clone();
+    m.config.solver = SolverKind::Ode2;
+    m.config.fixed_step = Some(0.5);
+    let out = write_slx_bytes(&m, Some(&imp.preserved)).unwrap();
+    let back = read_slx_bytes(&out, "m").unwrap();
+    assert_eq!(
+        (back.model.config.solver, back.model.config.fixed_step),
+        (SolverKind::Ode2, Some(0.5))
+    );
+    // New file without a preserved package.
+    let out = write_slx_bytes(&m, None).unwrap();
+    let back = read_slx_bytes(&out, "m").unwrap();
+    assert_eq!(
+        (back.model.config.solver, back.model.config.fixed_step),
+        (SolverKind::Ode2, Some(0.5))
+    );
+}
+
+/// #171: Ramp is written as a Reference to simulink/Sources/Ramp with InstanceData.
+#[test]
+fn ramp_is_a_library_reference() {
+    let m = fx("pulse_ramp");
+    let bytes = write_slx_bytes(&m, None).unwrap();
+    let pkg = read_package(&bytes).unwrap();
+    let xml = pkg
+        .parts
+        .iter()
+        .find(|p| p.name.ends_with("system_root.xml"))
+        .map(|p| String::from_utf8_lossy(&p.data).to_string())
+        .unwrap();
+    assert!(
+        xml.contains("<P Name=\"SourceBlock\">simulink/Sources/Ramp</P>"),
+        "{xml}"
+    );
+    assert!(xml.contains("BlockType=\"DiscretePulseGenerator\""));
+    let back = read_slx_bytes(&bytes, "pulse_ramp").unwrap().model;
+    let ramp = back.root.blocks.iter().find(|b| b.name == "Ramp").unwrap();
+    assert_eq!(ramp.block_type, "Ramp");
+    assert_eq!(ramp.params.get("slope").map(String::as_str), Some("2"));
+}
+
+const POINTS_ROOT: &str = r#"<System><Block BlockType="Constant" Name="C" SID="1"><P Name="Position">[10, 10, 40, 40]</P></Block><Block BlockType="Gain" Name="G" SID="2"><P Name="Position">[100, 40, 130, 70]</P></Block><Block BlockType="Scope" Name="S" SID="3"><P Name="Position">[100, 100, 130, 130]</P></Block><Line><P Name="Src">1#out:1</P><P Name="Points">LINE_POINTS</P><Branch><P Name="Points">[0, 30]</P><P Name="Dst">2#in:1</P></Branch><Branch><P Name="Points">[0, 90]</P><P Name="Dst">3#in:1</P></Branch></Line></System>"#;
+
+fn points_zip(line_points: &str) -> Vec<u8> {
+    let root = POINTS_ROOT.replace("LINE_POINTS", line_points);
+    make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root.as_bytes()),
+    ])
+}
+
+/// #176: relative Points become absolute bend points, and are written back.
+#[test]
+fn line_points_are_read_and_written() {
+    use sim_core::geom::Point;
+    use sim_core::model::TapPoint;
+    let imp = read_slx_bytes(&points_zip("[20, 0]"), "m").unwrap();
+    let line = &imp.model.root.lines[0];
+    assert_eq!(line.points, vec![Point::new(60.0, 25.0)]);
+    assert_eq!(line.dst, None);
+    let tap = TapPoint { segment: 0, t: 1.0 };
+    assert_eq!(line.branches[0].points, vec![Point::new(60.0, 55.0)]);
+    assert_eq!(line.branches[0].tap, tap);
+    assert_eq!(line.branches[1].points, vec![Point::new(60.0, 115.0)]);
+    assert_eq!(line.branches[1].tap, tap);
+    let out = write_slx_bytes(&imp.model, None).unwrap();
+    assert_eq!(read_slx_bytes(&out, "m").unwrap().model, imp.model);
+    let xml = read_package(&out)
+        .unwrap()
+        .parts
+        .iter()
+        .find(|p| p.name.ends_with("system_root.xml"))
+        .map(|p| String::from_utf8_lossy(&p.data).to_string())
+        .unwrap();
+    for p in ["[20, 0]", "[0, 30]", "[0, 90]"] {
+        assert!(
+            xml.contains(&format!("<P Name=\"Points\">{p}</P>")),
+            "{p}: {xml}"
+        );
+    }
+}
+
+/// #176: malformed Points are dropped with one warning; the file still opens.
+#[test]
+fn malformed_line_points_are_routed_automatically() {
+    let imp = read_slx_bytes(&points_zip("[1, 2, 3]"), "m").unwrap();
+    assert!(imp.model.root.lines[0].points.is_empty());
+    let warnings: Vec<_> = imp
+        .report
+        .warnings
+        .iter()
+        .filter(|w| w.contains("Points"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{:?}", imp.report.warnings);
+}
+
+/// #177: a model that was not imported is written as a full XML package.
+#[test]
+fn new_packages_have_the_observed_parts_and_roundtrip() {
+    for name in ["step_gain_scope", "subsystem_gain", "pi_loop"] {
+        let mut m = fx(name);
+        m.config.max_step = Some(0.25);
+        let out = write_slx_bytes(&m, None).unwrap();
+        let pkg = read_package(&out).unwrap();
+        let names: Vec<&str> = pkg.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            &names[..7],
+            &[
+                "[Content_Types].xml",
+                "_rels/.rels",
+                "metadata/coreProperties.xml",
+                "simulink/blockdiagram.xml",
+                "simulink/configSetInfo.xml",
+                "simulink/configSet0.xml",
+                "simulink/systems/system_root.xml",
+            ],
+            "{name}"
+        );
+        if name == "subsystem_gain" {
+            assert_eq!(names[7], "simulink/systems/system_2.xml");
+        }
+        let core = String::from_utf8_lossy(&pkg.part("metadata/coreProperties.xml").unwrap().data)
+            .to_string();
+        assert!(core.contains("<cp:category>model</cp:category>"));
+        assert!(!core.contains("cp:version"));
+        let back = read_slx_bytes(&out, &m.name).unwrap();
+        assert!(back.report.unsupported_blocks.is_empty(), "{name}");
+        // Line ids are internal counters and are renumbered on import.
+        assert_eq!(connections(&back.model), connections(&m), "{name}");
+        let strip = |s: &sim_core::model::System| {
+            s.blocks
+                .iter()
+                .map(|b| {
+                    (
+                        b.sid,
+                        b.block_type.clone(),
+                        b.name.clone(),
+                        b.params.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(strip(&back.model.root), strip(&m.root), "{name}");
+        // SLX has no output step; the reader derives one from the stop time.
+        let mut config = back.model.config.clone();
+        config.output_step = m.config.output_step;
+        assert_eq!(config, m.config, "{name}");
+    }
+}
+
+/// #177: an empty model is still a valid package.
+#[test]
+fn empty_model_writes_a_valid_package() {
+    let m = sim_core::model::Model::new("empty");
+    let out = write_slx_bytes(&m, None).unwrap();
+    let back = read_slx_bytes(&out, "empty").unwrap();
+    assert!(back.model.root.blocks.is_empty());
+    let pkg = read_package(&out).unwrap();
+    let root = String::from_utf8_lossy(&pkg.part("simulink/systems/system_root.xml").unwrap().data)
+        .to_string();
+    assert!(
+        root.contains("<P Name=\"SIDHighWatermark\">0</P>"),
+        "{root}"
+    );
+}
+
+/// #178: what export keeps unchanged is listed as Preserved, separately from Dropped.
+#[test]
+fn import_report_lists_preserved_items() {
+    let root = br#"<System><Block BlockType="Unlisted" Name="U" SID="1"><PortCounts in="1" out="1"/></Block><Block BlockType="SubSystem" Name="Masked" SID="2"><Mask><Type>custom</Type></Mask><System/></Block><Block BlockType="Gain" Name="G" SID="3"/><Line><P Name="Src">3#out:1</P><P Name="Dst">1#lconn:1</P></Line><Line><P Name="Src">3#rconn:1</P><P Name="Dst">1#lconn:2</P></Line></System>"#;
+    let with_stateflow = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+        ("simulink/stateflow/machine.xml", b"<machine/>"),
+    ]);
+    let imp = read_slx_bytes(&with_stateflow, "m").unwrap();
+    assert_eq!(imp.report.preserved.len(), 4, "{:?}", imp.report.preserved);
+    assert!(imp.report.preserved[0].contains("U: block kept as-is (BlockType Unlisted)"));
+    assert!(imp
+        .report
+        .preserved
+        .iter()
+        .any(|p| p == "m/Masked: mask kept as-is"));
+    assert!(imp
+        .report
+        .preserved
+        .iter()
+        .any(|p| p == "Stateflow charts are kept as-is (1 parts)"));
+    assert!(imp
+        .report
+        .preserved
+        .iter()
+        .any(|p| p.contains("2 physical connections")));
+    assert!(imp.report.dropped.is_empty(), "{:?}", imp.report.dropped);
+    let lines = imp.report.lines();
+    let at = |prefix: &str| lines.iter().position(|l| l.starts_with(prefix));
+    assert!(at("[Unsupported]") < at("[Preserved]"));
+
+    let without = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+    ]);
+    let imp = read_slx_bytes(&without, "m").unwrap();
+    assert!(!imp.report.preserved.iter().any(|p| p.contains("Stateflow")));
+}
+
+#[test]
+fn commented_blocks_keep_their_state() {
+    let root = br#"<System><Block BlockType="Gain" Name="G" SID="1"><P Name="Gain">2</P><P Name="Commented">on</P></Block><Block BlockType="Unlisted" Name="U" SID="2"><PortCounts in="1" out="1"/><P Name="Commented">through</P></Block><Block BlockType="Gain" Name="K" SID="3"><P Name="Commented">off</P></Block></System>"#;
+    let zip = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+    ]);
+    let imp = read_slx_bytes(&zip, "m").unwrap();
+    let get = |name: &str| {
+        imp.model
+            .root
+            .blocks
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap()
+            .params
+            .get("Commented")
+            .cloned()
+    };
+    assert_eq!(get("G").as_deref(), Some("on"));
+    assert_eq!(get("U").as_deref(), Some("through"));
+    assert_eq!(get("K"), None);
+    let back = read_slx_bytes(&write_slx_bytes(&imp.model, None).unwrap(), "m").unwrap();
+    assert_eq!(
+        back.model.root.blocks[0]
+            .params
+            .get("Commented")
+            .map(String::as_str),
+        Some("on")
+    );
+    // Un-commenting an imported block writes Commented=off into the original XML.
+    let mut m = imp.model.clone();
+    m.root.blocks[0].params.remove("Commented");
+    let patched = write_slx_bytes(&m, Some(&imp.preserved)).unwrap();
+    let back = read_slx_bytes(&patched, "m").unwrap();
+    assert_eq!(back.model.root.blocks[0].params.get("Commented"), None);
 }

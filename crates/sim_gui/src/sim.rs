@@ -54,6 +54,8 @@ pub struct SimSession {
     pub runner_config: RunnerConfig,
     pub last_script: Option<PathBuf>,
     counter: u32,
+    /// Run directories this session created, oldest first (#215).
+    run_dirs: Vec<PathBuf>,
 }
 
 impl Default for SimSession {
@@ -80,6 +82,26 @@ impl SimSession {
             runner_config: RunnerConfig::default(),
             last_script: None,
             counter: 0,
+            run_dirs: vec![],
+        }
+    }
+    /// Run directories created by this session that still exist, oldest first.
+    pub fn run_directories(&self) -> &[PathBuf] {
+        &self.run_dirs
+    }
+    /// Deletes every run directory except the newest `keep` ones.
+    fn remove_run_dirs_except(&mut self, keep: usize) {
+        let n = self.run_dirs.len().saturating_sub(keep);
+        for dir in self.run_dirs.drain(..n) {
+            // Best effort: a directory held open by another program stays behind.
+            let _removed = std::fs::remove_dir_all(&dir);
+        }
+        if self
+            .last_script
+            .as_ref()
+            .is_some_and(|s| !self.run_dirs.iter().any(|d| s.starts_with(d)))
+        {
+            self.last_script = None;
         }
     }
     /// Compile + generate (Ctrl+D).
@@ -122,9 +144,12 @@ impl SimSession {
         let Some(env) = self.python.clone() else {
             return Err(StartError::Python("no python".into()));
         };
+        // Keep only the previous run's directory (its script may be open).
+        self.remove_run_dirs_except(1);
         self.counter += 1;
         let dir = run_directory(&model.name, std::process::id(), self.counter);
         std::fs::create_dir_all(&dir).map_err(|e| StartError::Io(e.to_string()))?;
+        self.run_dirs.push(dir.clone());
         let script = dir.join(&code.file_name);
         std::fs::write(&script, &code.source).map_err(|e| StartError::Io(e.to_string()))?;
         let handle =
@@ -154,6 +179,27 @@ impl SimSession {
                 RunEvent::Finished(o) => done = Some(o),
                 _ => {}
             }
+        }
+        if done.is_none() && handle.is_disconnected() {
+            // The runner thread ended without reporting an outcome (#215).
+            let summary = SimSummary {
+                status: RunStatus::Failed {
+                    exit_code: None,
+                    message: "runner ended unexpectedly".into(),
+                },
+                elapsed: match &self.phase {
+                    SimPhase::Running { started, .. } => started.elapsed(),
+                    _ => Default::default(),
+                },
+                error: Some("runner ended unexpectedly".into()),
+                samples: 0,
+            };
+            self.phase = SimPhase::Finished(summary.clone());
+            return SimUpdate::Done {
+                results: None,
+                summary,
+                log,
+            };
         }
         let Some(o) = done else {
             return if log.is_empty() {
@@ -196,6 +242,14 @@ impl SimSession {
     /// results of the old model never reach the new one.
     pub fn abandon(&mut self) {
         self.stop();
+        // Dropping the handle ends the child process tree before its directory goes.
         self.phase = SimPhase::Idle;
+        self.remove_run_dirs_except(0);
+    }
+}
+
+impl Drop for SimSession {
+    fn drop(&mut self) {
+        self.abandon();
     }
 }

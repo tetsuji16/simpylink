@@ -109,7 +109,7 @@ fn copy_selection_source_and_destination_filtering() {
 fn payload_serialization_roundtrip_and_validation() {
     let m = fixture("step_gain_scope");
     let p = copy_selection(&m.root, &BTreeSet::from([BlockId(2), BlockId(3)]));
-    let text = payload_to_text(&p);
+    let text = payload_to_text(&p).expect("payload serializes");
     assert_eq!(payload_from_text(&text), Some(p.clone()));
 
     // Invalid formats or versions

@@ -107,6 +107,15 @@ pub fn fixtures() -> Vec<Model> {
         ],
         vec![ln(1, (1, 1), (2, 1)), ln(2, (2, 1), (3, 1))],
     ));
+    // step_gain_scope with Gain = K and model variable K = 3 (#155)
+    let mut gv = v[v.len() - 1].clone();
+    gv.name = "gain_variable".into();
+    gv.format_version = 2;
+    gv.variables.insert("K".into(), "3".into());
+    if let Some(g) = gv.root.blocks.iter_mut().find(|b| b.block_type == "Gain") {
+        g.params.insert("Gain".into(), "K".into());
+    }
+    v.push(gv);
     v.push(model(
         "gain_constant",
         1.0,
@@ -168,6 +177,297 @@ pub fn fixtures() -> Vec<Model> {
             scope(3, 210.0),
         ],
         vec![ln(1, (1, 1), (2, 1)), ln(2, (2, 1), (3, 1))],
+    ));
+    // Constant [1 2 3] -> Gain 2 -> Integrator -> Scope (#162)
+    v.push(model(
+        "vector_gain_integrator",
+        1.0,
+        0.5,
+        1e-6,
+        1e-9,
+        vec![
+            c(1, "Constant", "[1 2 3]", 50.0),
+            blk(2, "Gain", "Gain", 130.0, 50.0, &[("Gain", "2")]),
+            blk(3, "Integrator", "Integrator", 210.0, 49.0, &[]),
+            scope(4, 290.0),
+        ],
+        vec![
+            ln(1, (1, 1), (2, 1)),
+            ln(2, (2, 1), (3, 1)),
+            ln(3, (3, 1), (4, 1)),
+        ],
+    ));
+    // Constant + Sine -> Mux -> Gain [10 100] -> Demux -> Scope(2) (#163)
+    v.push(model(
+        "mux_demux",
+        1.0,
+        0.5,
+        1e-6,
+        1e-9,
+        vec![
+            c(1, "Constant", "1", 30.0),
+            blk(2, "Sin", "Sine Wave", 50.0, 90.0, &[]),
+            blk(3, "Mux", "Mux", 130.0, 50.0, &[("Inputs", "2")]),
+            blk(4, "Gain", "Gain", 190.0, 50.0, &[("Gain", "[10 100]")]),
+            blk(5, "Demux", "Demux", 250.0, 50.0, &[("Outputs", "2")]),
+            blk(6, "Scope", "Scope", 320.0, 49.0, &[("NumInputPorts", "2")]),
+        ],
+        vec![
+            ln(1, (1, 1), (3, 1)),
+            ln(2, (2, 1), (3, 2)),
+            ln(3, (3, 1), (4, 1)),
+            ln(4, (4, 1), (5, 1)),
+            ln(5, (5, 1), (6, 1)),
+            ln(6, (5, 2), (6, 2)),
+        ],
+    ));
+    // Clock -> Switch (u2 >= 1.234) -> Integrator: zero crossing at t = 1.234 (#165)
+    v.push(model(
+        "switch_clock_integrator",
+        2.0,
+        0.5,
+        1e-3,
+        1e-6,
+        vec![
+            c(1, "Constant", "1", 30.0),
+            blk(2, "Clock", "Clock", 50.0, 90.0, &[]),
+            c(3, "Constant1", "0", 150.0),
+            blk(
+                4,
+                "Switch",
+                "Switch",
+                130.0,
+                80.0,
+                &[("Criteria", "u2 >= Threshold"), ("Threshold", "1.234")],
+            ),
+            blk(5, "Integrator", "Integrator", 210.0, 79.0, &[]),
+            scope(6, 290.0),
+        ],
+        vec![
+            ln(1, (1, 1), (4, 1)),
+            ln(2, (2, 1), (4, 2)),
+            ln(3, (3, 1), (4, 3)),
+            ln(4, (4, 1), (5, 1)),
+            ln(5, (5, 1), (6, 1)),
+        ],
+    ));
+    // Pulse Generator and Ramp, each to a Scope input and an Integrator (#171)
+    v.push(model(
+        "pulse_ramp",
+        1.2,
+        0.1,
+        1e-8,
+        1e-10,
+        vec![
+            blk(
+                1,
+                "DiscretePulseGenerator",
+                "Pulse Generator",
+                50.0,
+                40.0,
+                &[
+                    ("Amplitude", "2"),
+                    ("Period", "1"),
+                    ("PulseWidth", "25"),
+                    ("PhaseDelay", "0.1"),
+                ],
+            ),
+            blk(2, "Integrator", "Integrator", 130.0, 80.0, &[]),
+            blk(
+                3,
+                "Ramp",
+                "Ramp",
+                50.0,
+                140.0,
+                &[("slope", "2"), ("start", "0.5"), ("InitialOutput", "1")],
+            ),
+            blk(4, "Integrator", "Integrator1", 130.0, 180.0, &[]),
+            blk(5, "Scope", "Scope", 230.0, 100.0, &[("NumInputPorts", "4")]),
+        ],
+        vec![
+            ln_branch(1, (1, 1), (5, 1), (2, 1)),
+            ln(2, (2, 1), (5, 2)),
+            ln_branch(3, (3, 1), (5, 3), (4, 1)),
+            ln(4, (4, 1), (5, 4)),
+        ],
+    ));
+    // Display, To Workspace and Data Type Conversion (#172)
+    let dtc = |sid, name: &str, ty: &str, rnd: &str, sat: &str, y| {
+        blk(
+            sid,
+            "DataTypeConversion",
+            name,
+            200.0,
+            y,
+            &[
+                ("OutDataTypeStr", ty),
+                ("RndMeth", rnd),
+                ("SaturateOnIntegerOverflow", sat),
+            ],
+        )
+    };
+    v.push(model(
+        "sinks_dtc",
+        1.0,
+        0.5,
+        1e-3,
+        1e-6,
+        vec![
+            blk(1, "Clock", "Clock", 30.0, 50.0, &[]),
+            blk(2, "Gain", "Gain", 110.0, 50.0, &[("Gain", "2.6")]),
+            dtc(3, "Data Type Conversion", "int8", "Floor", "off", 30.0),
+            blk(4, "Display", "Display", 290.0, 30.0, &[]),
+            dtc(5, "Data Type Conversion1", "int8", "Zero", "on", 90.0),
+            blk(
+                6,
+                "ToWorkspace",
+                "To Workspace",
+                290.0,
+                90.0,
+                &[("VariableName", "y")],
+            ),
+            c(7, "Constant", "300", 150.0),
+            dtc(8, "Data Type Conversion2", "int8", "Zero", "off", 150.0),
+            blk(
+                9,
+                "ToWorkspace",
+                "To Workspace1",
+                290.0,
+                150.0,
+                &[("VariableName", "w")],
+            ),
+            dtc(
+                10,
+                "Data Type Conversion3",
+                "fixdt(1,16,15)",
+                "Zero",
+                "off",
+                210.0,
+            ),
+            scope(11, 290.0),
+        ],
+        vec![
+            ln_branch(1, (1, 1), (2, 1), (10, 1)),
+            ln_branch(2, (2, 1), (3, 1), (5, 1)),
+            ln(3, (3, 1), (4, 1)),
+            ln(4, (5, 1), (6, 1)),
+            ln(5, (7, 1), (8, 1)),
+            ln(6, (8, 1), (9, 1)),
+            ln(7, (10, 1), (11, 1)),
+        ],
+    ));
+    // Clock -> four 1-D Lookup Tables -> Scope(4) (#173)
+    let lut = |sid, name: &str, interp: &str, extrap: &str, y| {
+        blk(
+            sid,
+            "Lookup_n-D",
+            name,
+            130.0,
+            y,
+            &[
+                ("BreakpointsForDimension1", "[0 1 2]"),
+                ("Table", "[0 10 40]"),
+                ("InterpMethod", interp),
+                ("ExtrapMethod", extrap),
+            ],
+        )
+    };
+    let mut clock_line = ln(1, (1, 1), (2, 1));
+    for (k, dst) in [3u32, 4, 5].into_iter().enumerate() {
+        clock_line.branches.push(Branch {
+            tap: TapPoint {
+                segment: 0,
+                t: 0.2 * (k as f64 + 1.0),
+            },
+            points: vec![],
+            dst: Some(pr(dst, 1)),
+            branches: vec![],
+        });
+    }
+    v.push(model(
+        "lookup1d",
+        2.5,
+        0.5,
+        1e-3,
+        1e-6,
+        vec![
+            blk(1, "Clock", "Clock", 30.0, 100.0, &[]),
+            lut(2, "1-D Lookup Table", "Linear point-slope", "Linear", 30.0),
+            lut(3, "1-D Lookup Table1", "Linear point-slope", "Clip", 90.0),
+            lut(4, "1-D Lookup Table2", "Flat", "Clip", 150.0),
+            lut(5, "1-D Lookup Table3", "Nearest", "Clip", 210.0),
+            blk(6, "Scope", "Scope", 230.0, 100.0, &[("NumInputPorts", "4")]),
+        ],
+        vec![
+            clock_line,
+            ln(2, (2, 1), (6, 1)),
+            ln(3, (3, 1), (6, 2)),
+            ln(4, (4, 1), (6, 3)),
+            ln(5, (5, 1), (6, 4)),
+        ],
+    ));
+    // Delay and Discrete Transfer Fcn (#174)
+    let mut step1 = step(3, "0", "1");
+    step1.name = "Step1".into();
+    v.push(model(
+        "delay_dtf",
+        3.0,
+        0.5,
+        1e-3,
+        1e-6,
+        vec![
+            step(1, "0.5", "1"),
+            blk(
+                2,
+                "Delay",
+                "Delay",
+                130.0,
+                50.0,
+                &[("DelayLength", "2"), ("SampleTime", "0.5")],
+            ),
+            step1,
+            blk(
+                4,
+                "DiscreteTransferFcn",
+                "Discrete Transfer Fcn",
+                130.0,
+                110.0,
+                &[
+                    ("Numerator", "[1]"),
+                    ("Denominator", "[1 -0.5]"),
+                    ("SampleTime", "1"),
+                ],
+            ),
+            blk(
+                5,
+                "DiscreteTransferFcn",
+                "Discrete Transfer Fcn1",
+                130.0,
+                170.0,
+                &[
+                    ("Numerator", "[1 0.5]"),
+                    ("Denominator", "[1 -0.5]"),
+                    ("SampleTime", "1"),
+                ],
+            ),
+            // Two Scopes: one block inheriting two discrete rates is multirate (#93).
+            scope(6, 260.0),
+            blk(
+                7,
+                "Scope",
+                "Scope1",
+                260.0,
+                140.0,
+                &[("NumInputPorts", "2")],
+            ),
+        ],
+        vec![
+            ln(1, (1, 1), (2, 1)),
+            ln(2, (2, 1), (6, 1)),
+            ln_branch(3, (3, 1), (4, 1), (5, 1)),
+            ln(4, (4, 1), (7, 1)),
+            ln(5, (5, 1), (7, 2)),
+        ],
     ));
     v.push(model(
         "first_order_lag",

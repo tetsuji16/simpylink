@@ -41,6 +41,17 @@ pub struct SimConfig {
     /// Fixed step size for fixed-step solvers; `None` = auto (#99). Format v2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_step: Option<f64>,
+    /// Locate zero crossings with the variable-step solver (#165). Format v2 when off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub zero_crossing: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 impl Default for SimConfig {
@@ -54,6 +65,7 @@ impl Default for SimConfig {
             max_step: None,
             output_step: 0.01,
             fixed_step: None,
+            zero_crossing: true,
         }
     }
 }
@@ -155,6 +167,28 @@ pub struct Block {
     pub system: Option<System>,
 }
 
+/// Whether a block is commented out (#179), from its `Commented` parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Commented {
+    /// Simulated normally.
+    No,
+    /// `on`: treated as absent; its outputs are unconnected.
+    Out,
+    /// `through`: each input passes to the output of the same number.
+    Through,
+}
+
+impl Block {
+    /// Comment-out state from the `Commented` parameter (`on` or `through`).
+    pub fn commented(&self) -> Commented {
+        match self.params.get("Commented").map(|v| v.trim()) {
+            Some("on") => Commented::Out,
+            Some("through") => Commented::Through,
+            _ => Commented::No,
+        }
+    }
+}
+
 /// Block orientation (only Right is drawn in v0.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -238,6 +272,7 @@ impl Model {
         if !self.variables.is_empty()
             || self.config.solver.is_fixed_step()
             || self.config.fixed_step.is_some()
+            || !self.config.zero_crossing
         {
             2
         } else {

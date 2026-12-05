@@ -35,7 +35,7 @@
 | StateSpace | y = Cx + D·u1、dx/dt = Ax + B·u1 | D≠0 のとき○ | n | 0 | 連続 | #74 |
 | UnitDelay | y = d；ヒット時 d ← u1 | – | 0 | 1 | 継承→解決必須 | #75 |
 | DiscreteIntegrator | 前進 Euler：y = d；ヒット時 d ← d + gainval·Ts·u1 | – | 0 | 1 | 離散（"1"） | #76 |
-| PIDController | 並列形：y = P·u + xi + D·N·(u − w)；dxi/dt = I·u；dw/dt = N·(u − w) | ○ | 2 | 0 | 連続 | #77 |
+| PIDController | 並列形：y = P·u + xi + D·N·(u − w)；dxi/dt = I·u；dw/dt = N·(u − w) | P≠0 または D≠0 のとき○（P = D = 0 の積分のみは直達なし。Simulink での扱いは未検証、#205） | 2 | 0 | 連続 | #77 |
 | Sin（Sine Wave） | y = Amplitude·sin(Frequency·t + Phase) + Bias | – | 0 | 0 | 連続 | #80 |
 | Clock | y = t | – | 0 | 0 | 連続 | #80 |
 
@@ -84,6 +84,13 @@ tol = 1e-9 * max(1, |start|, |stop|)
 `max_step=None` → `math.inf`。連続状態が 0 個なら `solve_ivp` を呼ばない。
 
 > 追記：固定ステップソルバー（FixedDiscrete, ode1〜ode5）は DES-07 §2（`docs/architecture/07-m6-design.md`）。ベクトル信号は §3、ゼロクロッシングは §4。
+
+### 4.5 ゼロクロッシング検出（#165、互換性：部分・R2026b 未検証）
+- 可変ステップ（solve_ivp）のときだけ。`SimConfig::zero_crossing`（既定 true、false なら形式 v2）が false、または固定ステップソルバーなら登録しない。
+- 対象：解決済みサンプル時間が Continuous で幅 1 のブロック。Saturate（`u - U`, `u - L`）、Switch（`u2 - T`、`u2 ~= 0` は `u2`）、Abs（`u`）。ベクトル信号の要素ごとの ZC は未対応。
+- 生成コード：`NUM_ZERO_CROSSINGS`（常に出力）と、1 個以上なら `zero_crossing_signals(t, x, d, t_seg)`。
+- ランタイム：各量を `terminal = True` の event として `solve_ivp` に渡す。event が起きたら、その時刻の直前（`t_e - 1e-12·max(1, |t_e|)`）まで event なしで積分し直し（event を見つけたステップは交差後の入力を使っているため）、`t_e + 1e-12·max(1, |t_e|)` から再開する。1 区間で 1000 回を超えたら `SimulationError`。区間開始時にちょうど 0 の量はその区間では event にしない（無限ループ防止）。
+- 対象外：モード固定（minor step 中の出力の固定）、固定ステップでの ZC、ZC の方向指定。
 
 ## 5. 実行順（Sorted Order）
 

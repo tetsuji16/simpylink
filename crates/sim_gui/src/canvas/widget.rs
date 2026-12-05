@@ -3,7 +3,8 @@
 use super::controller::{CanvasAction, CanvasController, CanvasEvent, CanvasKey, PointerButton};
 use super::geometry::{block_ports, chevron_dir};
 use super::icons::{paint_frame, paint_icon, subsystem_port_labels};
-use super::route::{all_paths, PathNode};
+use super::route::{all_paths, LinePath, PathNode};
+use super::route_cache::RouteCache;
 use super::view::{Modifiers, ScreenPos, ScreenVec, ViewTransform};
 use crate::theme::diagram_family;
 use egui::{
@@ -14,7 +15,7 @@ use sim_core::ids::BlockId;
 use sim_core::model::{Branch, Orientation, PortRef};
 use sim_core::model::{Model, System};
 use sim_core::path::SystemPath;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Drag-and-drop payload from the library browser (block_type).
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +32,10 @@ pub struct CanvasWidget<'a> {
     pub controller: &'a mut CanvasController,
     /// Last pointer position over the canvas (canvas-local), updated every frame.
     pub hover_pos: &'a mut Option<ScreenPos>,
+    /// Line routes kept between frames, with the model revision that keys them (#216).
+    pub routes: Option<(&'a mut RouteCache, u64)>,
+    /// Last logged values of Display blocks, shown inside them (#172).
+    pub display_values: Option<&'a BTreeMap<BlockId, Vec<f64>>>,
 }
 
 /// egui modifiers → canvas modifiers (`ctrl` = Ctrl, or Cmd on macOS).
@@ -246,14 +251,78 @@ impl<'a> CanvasWidget<'a> {
         }
         *self.hover_pos = hover.map(|h| ScreenPos::new(h.x - origin.x, h.y - origin.y));
         if let Some(sys) = self.model.system(self.path) {
-            paint(&painter, rect, sys, self.controller);
+            match self.routes {
+                Some((cache, revision)) => {
+                    let routes = cache.routes(revision, self.path, sys);
+                    paint_with_routes(&painter, rect, sys, self.controller, Some(routes));
+                }
+                None => paint(&painter, rect, sys, self.controller),
+            }
+            if let Some(values) = self.display_values {
+                paint_display_values(&painter, rect, sys, self.controller, values);
+            }
         }
         actions
     }
 }
 
+/// Text shown in a Display block for its last values (#172).
+pub fn display_text(values: &[f64]) -> String {
+    values
+        .iter()
+        .map(|v| format!("{v:.4}"))
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+
+/// Paints the last values inside the Display blocks of `sys` (#172).
+pub fn paint_display_values(
+    painter: &egui::Painter,
+    rect: Rect,
+    sys: &System,
+    c: &CanvasController,
+    values: &BTreeMap<BlockId, Vec<f64>>,
+) {
+    let z = c.view.zoom;
+    let p = |pt: Point| to_pos(rect.min, &c.view, pt);
+    for b in sys.blocks.iter().filter(|b| b.block_type == "Display") {
+        let Some(v) = values.get(&b.sid) else {
+            continue;
+        };
+        let r = Rect::from_two_pos(
+            p(Point::new(b.position.left, b.position.top)),
+            p(Point::new(b.position.right, b.position.bottom)),
+        );
+        let inner = r.shrink(2.0 * z.max(0.5));
+        painter.rect_filled(inner, CornerRadius::ZERO, Color32::WHITE);
+        let font = FontId::new((11.0 * z).clamp(4.0, 60.0), diagram_family());
+        painter.text(
+            inner.center(),
+            egui::Align2::CENTER_CENTER,
+            display_text(v),
+            font,
+            BLACK,
+        );
+    }
+}
+
+/// Opacity of commented-out blocks (#179).
+const COMMENTED_OPACITY: f32 = 0.4;
+
 /// Paints the system (background, lines, blocks, ports, previews).
 pub fn paint(painter: &egui::Painter, rect: Rect, sys: &System, c: &CanvasController) {
+    paint_with_routes(painter, rect, sys, c, None);
+}
+
+/// Like [`paint`], drawing lines along `routes` (the routes of `sys`, e.g. from a
+/// [`RouteCache`]) instead of routing every line again.
+pub fn paint_with_routes(
+    painter: &egui::Painter,
+    rect: Rect,
+    sys: &System,
+    c: &CanvasController,
+    routes: Option<&[LinePath]>,
+) {
     let origin = rect.min;
     let view = c.view;
     let z = view.zoom;
@@ -280,7 +349,17 @@ pub fn paint(painter: &egui::Painter, rect: Rect, sys: &System, c: &CanvasContro
         used_out.insert((l.src.block, l.src.port));
         collect_dsts(l.dst, &l.branches, &mut used_in);
     }
-    for lp in all_paths(sys) {
+    // While blocks are dragged the model is unchanged but lines follow the preview,
+    // so the moved copy is routed every frame instead of using the cache.
+    let computed;
+    let routes: &[LinePath] = match routes {
+        Some(r) if preview.drag.is_none() => r,
+        _ => {
+            computed = all_paths(sys);
+            &computed
+        }
+    };
+    for lp in routes {
         let sel = c.selection.lines.contains(&lp.line);
         let stroke = if sel {
             Stroke::new(lw + 1.0, SELECT)
@@ -290,7 +369,18 @@ pub fn paint(painter: &egui::Painter, rect: Rect, sys: &System, c: &CanvasContro
         paint_node(painter, &p, &lp.root, stroke, z, true);
     }
     let name_font = FontId::new((11.0 * z).clamp(4.0, 60.0), diagram_family());
+    let base_painter = painter;
     for b in &sys.blocks {
+        // Commented-out blocks are drawn faded (#179).
+        let faded;
+        let painter = if b.commented() == sim_core::model::Commented::No {
+            base_painter
+        } else {
+            let mut f = base_painter.clone();
+            f.multiply_opacity(COMMENTED_OPACITY);
+            faded = f;
+            &faded
+        };
         let r = Rect::from_two_pos(
             p(Point::new(b.position.left, b.position.top)),
             p(Point::new(b.position.right, b.position.bottom)),

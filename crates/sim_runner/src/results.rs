@@ -40,6 +40,9 @@ pub struct MetaChannel {
     pub name: String,
     pub block_sid: u32,
     pub port: u32,
+    /// 1-based element of a vector signal; absent for scalars and older files (#164).
+    #[serde(default)]
+    pub element: Option<u32>,
 }
 
 /// Parses a number written by Python repr().
@@ -148,6 +151,7 @@ pub fn load_results(out_dir: &Path) -> Result<SimResults, ResultsError> {
             name: c.name.clone(),
             block_sid: c.block_sid,
             port: c.port,
+            element: c.element,
             values: rows.iter().map(|r| r[i + 1]).collect(),
         })
         .collect();

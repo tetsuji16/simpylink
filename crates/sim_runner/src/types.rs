@@ -61,6 +61,8 @@ pub struct Channel {
     pub name: String,
     pub block_sid: u32,
     pub port: u32,
+    /// 1-based element of a vector signal, `None` for a scalar (#164).
+    pub element: Option<u32>,
     pub values: Vec<f64>,
 }
 

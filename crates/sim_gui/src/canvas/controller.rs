@@ -1006,7 +1006,41 @@ impl CanvasController {
                 }
             }
             (K::Z, true, false, _) => vec![CanvasAction::Undo],
-            (K::Y, true, _, _) | (K::Z, true, true, _) => vec![CanvasAction::Redo],
+            (K::X | K::Y, true, true, _) => {
+                // Simulink: Ctrl+Shift+X comments out, Ctrl+Shift+Y comments
+                // through; pressing again on all-commented blocks clears it (#179).
+                let state = if key == K::X { "on" } else { "through" };
+                let blocks: Vec<_> = sel_blocks
+                    .iter()
+                    .filter_map(|sid| sys.block(*sid))
+                    .collect();
+                let all = !blocks.is_empty()
+                    && blocks
+                        .iter()
+                        .all(|b| b.params.get("Commented").map(String::as_str) == Some(state));
+                let value = (!all).then(|| state.to_string());
+                let commands: Vec<_> = blocks
+                    .iter()
+                    .map(|b| Command::SetParams {
+                        path: path.clone(),
+                        block: b.sid,
+                        params: vec![("Commented".into(), value.clone())],
+                    })
+                    .collect();
+                if commands.is_empty() {
+                    vec![]
+                } else {
+                    vec![CanvasAction::Execute(Command::Batch {
+                        label: if all {
+                            "Uncomment".into()
+                        } else {
+                            "Comment Out".into()
+                        },
+                        commands,
+                    })]
+                }
+            }
+            (K::Y, true, false, _) | (K::Z, true, true, _) => vec![CanvasAction::Redo],
             (K::A, true, _, true) => {
                 self.selection = Selection::default();
                 vec![]

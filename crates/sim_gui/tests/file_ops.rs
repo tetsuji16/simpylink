@@ -100,7 +100,7 @@ fn open_invalid_json_reports_parse_error() {
     std::fs::write(&bad, "{").unwrap();
     let mut st = opened();
     let err = st.open_path(&bad).unwrap_err();
-    assert!(err.contains("JSON parse error"), "error was {err:?}");
+    assert!(err.contains("invalid JSON"), "error was {err:?}");
 }
 
 #[test]
@@ -169,4 +169,31 @@ fn replacing_the_document_leaves_no_simulation_behind() {
     st.perform(PendingAction::Quit);
     assert!(!st.sim.is_running());
     assert!(st.quit_confirmed);
+}
+
+/// #213: the dialog text names the pending action, and the dialog is modal.
+#[test]
+fn confirm_message_matches_the_pending_action() {
+    let mut st = opened();
+    assert_eq!(st.confirm_message(), None);
+    assert!(!st.modal_open());
+    nudge(&mut st);
+    let name = st.doc.model.name.clone();
+    for (action, text) in [
+        (PendingAction::New, "creating a new model"),
+        (
+            PendingAction::Open(std::path::PathBuf::from("other.json")),
+            "opening another model",
+        ),
+        (PendingAction::Quit, "closing"),
+    ] {
+        assert!(!st.request(action));
+        assert!(st.modal_open());
+        assert_eq!(
+            st.confirm_message(),
+            Some(format!("Save changes to {name} before {text}?"))
+        );
+        st.confirm = None;
+    }
+    assert!(!st.modal_open());
 }

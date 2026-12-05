@@ -4,6 +4,7 @@ use sim_core::ids::{BlockId, LineId};
 use sim_core::json::load_from_path;
 use sim_core::library::{fill_default_params, new_block};
 use sim_core::model::*;
+use sim_core::validate::validate_model;
 use sim_ir::*;
 
 fn fx(name: &str) -> Model {
@@ -47,7 +48,8 @@ fn step_gain_scope_ir() {
             name: "Scope/1".into(),
             block_sid: BlockId(3),
             port: 1,
-            signal: Some(SignalId(1))
+            signal: Some(SignalId(1)),
+            element: None,
         }]
     );
     assert_eq!(ir.config.solver_method, "RK45");
@@ -71,6 +73,7 @@ fn step_gain_scope_ir_exact() {
                 abs_tol: 1e-6,
                 max_step: None,
                 fixed_step: None,
+                zero_crossing: true,
             },
             blocks: vec![
                 IrBlock {
@@ -89,6 +92,7 @@ fn step_gain_scope_ir_exact() {
                     cont_state: None,
                     disc_state: None,
                     rate_index: None,
+                    width: 1,
                 },
                 IrBlock {
                     sid: BlockId(2),
@@ -102,6 +106,7 @@ fn step_gain_scope_ir_exact() {
                     cont_state: None,
                     disc_state: None,
                     rate_index: None,
+                    width: 1,
                 },
                 IrBlock {
                     sid: BlockId(3),
@@ -115,6 +120,7 @@ fn step_gain_scope_ir_exact() {
                     cont_state: None,
                     disc_state: None,
                     rate_index: None,
+                    width: 1,
                 },
             ],
             signals: vec![
@@ -146,7 +152,10 @@ fn step_gain_scope_ir_exact() {
                 block_sid: BlockId(3),
                 port: 1,
                 signal: Some(SignalId(1)),
+                element: None,
             }],
+            zero_crossings: vec![],
+            variables: vec![],
         }
     );
 }
@@ -331,12 +340,143 @@ fn fixed_step_size_is_decided_and_validated() {
 }
 
 #[test]
-fn skeleton_rejects_variables_clearly() {
-    let mut m = fx("step_gain_scope");
-    m.variables.insert("K".into(), "3".into());
+fn variables_are_evaluated() {
+    // Formerly `skeleton_rejects_variables_clearly`: variables are evaluated since #155.
+    let m = fx("gain_variable");
+    assert!(
+        !sim_core::diag::has_errors(&validate_model(&m)),
+        "{:?}",
+        validate_model(&m)
+    );
+    let c = compile(&m).unwrap_or_else(|f| panic!("{:?}", f.diagnostics));
+    let gain =
+        c.ir.blocks
+            .iter()
+            .find_map(|b| match b.kind {
+                IrBlockKind::Gain { gain } => Some(gain),
+                _ => None,
+            })
+            .expect("gain block");
+    assert_eq!(gain, 3.0);
+}
+
+#[test]
+fn missing_variable_is_an_invalid_parameter() {
+    let mut m = fx("gain_variable");
+    m.variables.clear();
+    let d = validate_model(&m);
+    assert!(
+        d.iter()
+            .any(|d| d.code == sim_core::diag::codes::E_INVALID_PARAM
+                && d.message.contains("unknown identifier 'K'")),
+        "{d:?}"
+    );
+    assert!(compile(&m).is_err());
+}
+
+#[test]
+fn cyclic_variable_reports_both_errors() {
+    let mut m = fx("gain_variable");
+    m.variables.insert("K".into(), "K+1".into());
     let e = compile(&m).unwrap_err();
-    assert!(e
+    let codes: Vec<_> = e.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        codes.contains(&sim_core::diag::codes::E_VARIABLE),
+        "{codes:?}"
+    );
+    assert!(
+        codes.contains(&sim_core::diag::codes::E_INVALID_PARAM),
+        "{codes:?}"
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|c| **c == sim_core::diag::codes::E_VARIABLE)
+            .count(),
+        1,
+        "reported once"
+    );
+}
+
+#[test]
+fn sample_time_uses_variables() {
+    use sim_core::library::{parse_sample_time_value_in, SampleTimeParam};
+    let mut ws = sim_core::workspace::Workspace::new();
+    ws.insert("Ts", sim_core::expr::Value::Scalar(0.5));
+    assert_eq!(
+        parse_sample_time_value_in("Ts", &ws),
+        Ok(SampleTimeParam::Discrete {
+            period: 0.5,
+            offset: 0.0
+        })
+    );
+    assert_eq!(
+        parse_sample_time_value_in("[Ts, Ts/2]", &ws),
+        Ok(SampleTimeParam::Discrete {
+            period: 0.5,
+            offset: 0.25
+        })
+    );
+}
+
+fn subsystem_block(m: &mut Model) -> &mut Block {
+    m.root
+        .blocks
+        .iter_mut()
+        .find(|b| b.block_type == "SubSystem")
+        .unwrap()
+}
+
+/// #175: an atomic subsystem compiles like a virtual one, with a warning.
+#[test]
+fn atomic_subsystem_is_simulated_as_virtual() {
+    let mut m = fx("subsystem_gain");
+    subsystem_block(&mut m)
+        .params
+        .insert("TreatAsAtomicUnit".into(), "on".into());
+    let c = compile(&m).unwrap();
+    let warnings: Vec<_> = c
         .diagnostics
         .iter()
-        .any(|d| d.code == sim_core::diag::codes::E_VARIABLE));
+        .filter(|d| d.code == "W_ATOMIC_AS_VIRTUAL")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].message.contains("atomic subsystem 'Subsystem'"));
+    assert_eq!(c.ir, compile(&fx("subsystem_gain")).unwrap().ir);
+}
+
+/// #175: conditionally executed subsystems are rejected explicitly.
+#[test]
+fn enabled_subsystem_is_rejected() {
+    let mut m = fx("subsystem_gain");
+    let child = subsystem_block(&mut m).system.as_mut().unwrap();
+    child.blocks.push(Block {
+        sid: BlockId(20),
+        block_type: "EnablePort".into(),
+        name: "Enable".into(),
+        position: Rect::new(0.0, 0.0, 20.0, 20.0),
+        orientation: Orientation::Right,
+        params: Default::default(),
+        system: None,
+    });
+    m.next_sid = 21;
+    let f = compile(&m).unwrap_err();
+    assert!(
+        f.diagnostics.iter().any(|d| d.code == "E_UNSUPPORTED_FEATURE"
+            && d.message
+                == "conditionally executed subsystem 'Subsystem' (contains EnablePort) is not supported"),
+        "{:?}",
+        f.diagnostics
+    );
+}
+
+/// #175: TreatAsAtomicUnit only accepts on/off.
+#[test]
+fn treat_as_atomic_unit_must_be_on_or_off() {
+    let mut m = fx("subsystem_gain");
+    subsystem_block(&mut m)
+        .params
+        .insert("TreatAsAtomicUnit".into(), "yes".into());
+    let f = compile(&m).unwrap_err();
+    assert!(f.diagnostics.iter().any(|d| d.code == "E_INVALID_PARAM"));
 }

@@ -24,7 +24,18 @@ fn loads_the_contract_example() {
     assert_eq!(channel.name, "Scope/1");
     assert_eq!((channel.block_sid, channel.port), (3, 1));
     assert_eq!(channel.values, vec![0.0, 0.0, 6.0, 6.0, 6.0]);
+    // Older meta files have no element key (#164).
+    assert_eq!(channel.element, None);
     assert_eq!(results.channel("Scope/1"), Some(channel));
+}
+
+#[test]
+fn loads_vector_elements() {
+    let meta = r#"{"format":"simpylink-results","format_version":1,"model":"m","status":"ok","error":null,"num_samples":1,"channels":[{"name":"Scope/1(1)","block_sid":3,"port":1,"element":1},{"name":"Scope/1(2)","block_sid":3,"port":1,"element":2}]}"#;
+    let results = load(meta, "time,Scope/1(1),Scope/1(2)\n0.0,1.0,2.0\n").unwrap();
+    let elements: Vec<_> = results.channels.iter().map(|c| c.element).collect();
+    assert_eq!(elements, vec![Some(1), Some(2)]);
+    assert_eq!(results.channels[1].values, vec![2.0]);
 }
 
 #[test]

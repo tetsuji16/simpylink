@@ -448,7 +448,10 @@ fn clipboard_roundtrip() {
             .len(),
         0
     );
-    assert_eq!(payload_from_text(&payload_to_text(&p)), Some(p.clone()));
+    assert_eq!(
+        payload_from_text(&payload_to_text(&p).expect("payload serializes")),
+        Some(p.clone())
+    );
     assert_eq!(payload_from_text("{\"format\":\"other\"}"), None);
     let mut m2 = m.clone();
     let mut h = History::new(10);
@@ -511,4 +514,73 @@ fn new_inport_takes_the_lowest_free_port_number() {
     let mut after = ports(&sys);
     after.sort();
     assert_eq!(after, ["1", "2", "3"]);
+}
+
+// ---- #199: failure paths return errors instead of panicking
+
+#[test]
+fn add_block_with_last_sid_is_rejected_without_changing_the_model() {
+    let mut m = fixture("step_gain_scope");
+    m.next_sid = u32::MAX;
+    let before = m.clone();
+    let block = new_block(&m.root, "Gain", BlockId(u32::MAX), Point::default()).unwrap();
+    let err = apply(
+        &mut m,
+        Command::AddBlock {
+            path: root(),
+            block,
+        },
+    )
+    .unwrap_err();
+    assert_eq!(err, EditError::IdSpaceExhausted);
+    assert_eq!(m, before);
+}
+
+#[test]
+fn create_subsystem_near_end_of_id_space_is_an_error() {
+    use sim_core::subsystem::create_subsystem_command;
+    let mut m = fixture("step_gain_scope");
+    m.next_sid = u32::MAX - 1;
+    let r = create_subsystem_command(&m, &root(), &BTreeSet::from([BlockId(2)]));
+    assert!(r.is_err(), "{r:?}");
+}
+
+#[test]
+fn create_subsystem_with_empty_selection_is_an_error() {
+    use sim_core::subsystem::create_subsystem_command;
+    let m = fixture("step_gain_scope");
+    assert!(create_subsystem_command(&m, &root(), &BTreeSet::new()).is_err());
+}
+
+#[test]
+fn create_subsystem_of_block_without_lines_works() {
+    use sim_core::subsystem::create_subsystem_command;
+    let mut m = fixture("step_gain_scope");
+    let g = new_block(
+        &m.root,
+        "Gain",
+        BlockId(m.next_sid),
+        Point::new(300.0, 300.0),
+    )
+    .unwrap();
+    let sid = g.sid;
+    apply(
+        &mut m,
+        Command::AddBlock {
+            path: root(),
+            block: g,
+        },
+    )
+    .unwrap();
+    let (cmd, _) = create_subsystem_command(&m, &root(), &BTreeSet::from([sid])).unwrap();
+    apply(&mut m, cmd).unwrap();
+}
+
+#[test]
+fn loading_a_model_with_last_sid_is_an_error() {
+    let mut m = fixture("step_gain_scope");
+    let last = m.root.blocks.len() - 1;
+    m.root.blocks[last].sid = BlockId(u32::MAX);
+    let text = sim_core::json::to_json_string(&m);
+    assert!(from_json_str(&text).is_err());
 }

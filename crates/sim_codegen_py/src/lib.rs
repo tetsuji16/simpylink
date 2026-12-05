@@ -34,6 +34,9 @@ pub enum CodegenError {
     UnsupportedBlock { name: String, block_type: String },
     #[error("invalid number {0} (NaN cannot be generated)")]
     InvalidNumber(String),
+    /// The IR is inconsistent (a compiler bug), e.g. it refers to a signal it does not declare.
+    #[error("internal error: {0}")]
+    Internal(String),
 }
 
 /// Returns the crate name. Used only by the workspace smoke test.
