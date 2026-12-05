@@ -306,6 +306,9 @@ pub fn paint_display_values(
     }
 }
 
+/// Opacity of commented-out blocks (#179).
+const COMMENTED_OPACITY: f32 = 0.4;
+
 /// Paints the system (background, lines, blocks, ports, previews).
 pub fn paint(painter: &egui::Painter, rect: Rect, sys: &System, c: &CanvasController) {
     paint_with_routes(painter, rect, sys, c, None);
@@ -366,7 +369,18 @@ pub fn paint_with_routes(
         paint_node(painter, &p, &lp.root, stroke, z, true);
     }
     let name_font = FontId::new((11.0 * z).clamp(4.0, 60.0), diagram_family());
+    let base_painter = painter;
     for b in &sys.blocks {
+        // Commented-out blocks are drawn faded (#179).
+        let faded;
+        let painter = if b.commented() == sim_core::model::Commented::No {
+            base_painter
+        } else {
+            let mut f = base_painter.clone();
+            f.multiply_opacity(COMMENTED_OPACITY);
+            faded = f;
+            &faded
+        };
         let r = Rect::from_two_pos(
             p(Point::new(b.position.left, b.position.top)),
             p(Point::new(b.position.right, b.position.bottom)),

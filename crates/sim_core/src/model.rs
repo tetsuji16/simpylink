@@ -167,6 +167,28 @@ pub struct Block {
     pub system: Option<System>,
 }
 
+/// Whether a block is commented out (#179), from its `Commented` parameter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Commented {
+    /// Simulated normally.
+    No,
+    /// `on`: treated as absent; its outputs are unconnected.
+    Out,
+    /// `through`: each input passes to the output of the same number.
+    Through,
+}
+
+impl Block {
+    /// Comment-out state from the `Commented` parameter (`on` or `through`).
+    pub fn commented(&self) -> Commented {
+        match self.params.get("Commented").map(|v| v.trim()) {
+            Some("on") => Commented::Out,
+            Some("through") => Commented::Through,
+            _ => Commented::No,
+        }
+    }
+}
+
 /// Block orientation (only Right is drawn in v0.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

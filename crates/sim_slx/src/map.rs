@@ -849,6 +849,13 @@ impl Reader<'_> {
             ));
             self.report.unsupported_blocks.push((full.clone(), kind));
         }
+        // Comment-out state is kept for every block type (#179).
+        if let Some(v) = ps
+            .get("Commented")
+            .filter(|v| matches!(v.trim(), "on" | "through"))
+        {
+            params.insert("Commented".into(), v.trim().to_string());
+        }
         let mut blk = Block {
             sid,
             block_type: bt,
@@ -1680,6 +1687,11 @@ pub(crate) fn system_el(
                 }
             }
             e.push(inst);
+        }
+        if extra || ramp {
+            if let Some(v) = b.params.get("Commented") {
+                e.push(p_el("Commented", v));
+            }
         } else {
             for (k, v) in &b.params {
                 if !k.starts_with("__") {

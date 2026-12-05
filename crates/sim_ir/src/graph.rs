@@ -3,18 +3,25 @@ use crate::naming::{signal_var_name, var_base};
 use crate::types::{IrSignal, SignalId};
 use sim_core::ids::BlockId;
 use sim_core::library::{port_counts, PortCounts};
-use sim_core::model::{Block, Model, PortRef, System};
+use sim_core::model::{Block, Commented, Model, PortRef, System};
 use sim_core::path::SystemPath;
 use std::collections::BTreeMap;
 
 /// True for blocks that only route signals (not present in the IR).
 pub fn is_virtual(b: &Block, path: &SystemPath) -> bool {
-    b.system.is_some()
+    b.commented() != Commented::No
+        || b.system.is_some()
         || b.block_type == "SubSystem"
         || b.block_type == "Goto"
         || b.block_type == "From"
         || b.block_type == "GotoTagVisibility"
         || (!path.is_root() && (b.block_type == "Inport" || b.block_type == "Outport"))
+}
+
+/// True when a `through`-commented block can pass inputs to outputs
+/// (equal, known input and output counts); otherwise it acts as `on`.
+pub fn passes_through(b: &Block) -> bool {
+    port_counts(b).is_ok_and(|c| c.inputs == c.outputs)
 }
 
 /// A non-virtual block with its location.
@@ -63,6 +70,20 @@ impl<'a> Ctx<'a> {
         }
         let sys = self.model.system(path)?;
         let b = sys.block(src.block)?;
+        match b.commented() {
+            Commented::No => {}
+            Commented::Out => return None,
+            Commented::Through => {
+                if !passes_through(b) {
+                    return None;
+                }
+                let d = self.locals.get(path)?.get(&PortRef {
+                    block: b.sid,
+                    port: src.port,
+                })?;
+                return self.resolve(path, *d, depth + 1);
+            }
+        }
         if b.block_type == "From" {
             let tag = b.params.get("GotoTag").map(String::as_str).unwrap_or("A");
             let local = sys.blocks.iter().find(|g| {
@@ -179,7 +200,9 @@ pub fn flat_blocks(model: &Model) -> Vec<FlatBlock<'_>> {
         }
         for b in &sys.blocks {
             if let Some(c) = &b.system {
-                rec(c, &path.child(b.sid), out);
+                if b.commented() == Commented::No {
+                    rec(c, &path.child(b.sid), out);
+                }
             }
         }
     }

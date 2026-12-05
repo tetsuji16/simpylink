@@ -89,7 +89,7 @@ fn block_element(block: &Block, sid: &str, split: bool) -> XmlElement {
         e.push(counts);
     }
     for (key, value) in &block.params {
-        if pid {
+        if pid && key != "Commented" {
             continue;
         }
         if !key.starts_with("__") {
@@ -246,6 +246,10 @@ fn patch_system(
             if old.params.get(key) != Some(value) {
                 set_p(block, key, value);
             }
+        }
+        // Un-commenting removes the parameter; Simulink's default is "off" (#179).
+        if old.params.contains_key("Commented") && !new.params.contains_key("Commented") {
+            set_p(block, "Commented", "off");
         }
         if let (Some(old_child), Some(new_child)) = (&old.system, &new.system) {
             if let Some(child_xml) = block.children.iter_mut().find_map(|n| match n {

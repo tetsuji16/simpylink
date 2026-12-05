@@ -1289,3 +1289,41 @@ fn import_report_lists_preserved_items() {
     let imp = read_slx_bytes(&without, "m").unwrap();
     assert!(!imp.report.preserved.iter().any(|p| p.contains("Stateflow")));
 }
+
+#[test]
+fn commented_blocks_keep_their_state() {
+    let root = br#"<System><Block BlockType="Gain" Name="G" SID="1"><P Name="Gain">2</P><P Name="Commented">on</P></Block><Block BlockType="Unlisted" Name="U" SID="2"><PortCounts in="1" out="1"/><P Name="Commented">through</P></Block><Block BlockType="Gain" Name="K" SID="3"><P Name="Commented">off</P></Block></System>"#;
+    let zip = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+    ]);
+    let imp = read_slx_bytes(&zip, "m").unwrap();
+    let get = |name: &str| {
+        imp.model
+            .root
+            .blocks
+            .iter()
+            .find(|b| b.name == name)
+            .unwrap()
+            .params
+            .get("Commented")
+            .cloned()
+    };
+    assert_eq!(get("G").as_deref(), Some("on"));
+    assert_eq!(get("U").as_deref(), Some("through"));
+    assert_eq!(get("K"), None);
+    let back = read_slx_bytes(&write_slx_bytes(&imp.model, None).unwrap(), "m").unwrap();
+    assert_eq!(
+        back.model.root.blocks[0]
+            .params
+            .get("Commented")
+            .map(String::as_str),
+        Some("on")
+    );
+    // Un-commenting an imported block writes Commented=off into the original XML.
+    let mut m = imp.model.clone();
+    m.root.blocks[0].params.remove("Commented");
+    let patched = write_slx_bytes(&m, Some(&imp.preserved)).unwrap();
+    let back = read_slx_bytes(&patched, "m").unwrap();
+    assert_eq!(back.model.root.blocks[0].params.get("Commented"), None);
+}

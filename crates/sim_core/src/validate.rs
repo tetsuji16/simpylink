@@ -2,7 +2,7 @@
 use crate::diag::{codes::*, Diagnostic, Location};
 use crate::ids::{BlockId, LineId};
 use crate::library::{port_counts, spec, validate_param_in, PortCounts};
-use crate::model::{Block, Branch, Line, Model, PortRef, System};
+use crate::model::{Block, Branch, Commented, Line, Model, PortRef, System};
 use crate::path::SystemPath;
 use crate::workspace::Workspace;
 use std::collections::{BTreeMap, BTreeSet};
@@ -379,6 +379,30 @@ fn check_system(
                 loc.clone(),
             ));
         }
+        let commented = b.commented();
+        if commented != Commented::No {
+            // Commented-out blocks are not simulated: no type or parameter
+            // checks (#179). `through` needs as many inputs as outputs.
+            let c = port_counts(b).ok();
+            if commented == Commented::Through && !c.is_some_and(|c| c.inputs == c.outputs) {
+                out.push(Diagnostic::warning(
+                    W_UNCONNECTED_OUTPUT,
+                    format!(
+                        "'{}' cannot be commented through (inputs and outputs differ); treated as commented out",
+                        b.name
+                    ),
+                    loc,
+                ));
+            }
+            counts.insert(
+                b.sid,
+                c.unwrap_or(PortCounts {
+                    inputs: 0,
+                    outputs: 0,
+                }),
+            );
+            continue;
+        }
         let Some(s) = spec(&b.block_type) else {
             out.push(Diagnostic::error(
                 E_UNKNOWN_BLOCK_TYPE,
@@ -488,6 +512,9 @@ fn check_system(
     }
     for b in &sys.blocks {
         if let Some(c) = &b.system {
+            if b.commented() != Commented::No {
+                continue;
+            }
             check_system(c, &path.child(b.sid), ws, seen_lines, out);
         }
     }
