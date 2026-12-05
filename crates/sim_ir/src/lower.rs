@@ -1,7 +1,8 @@
 //! Block lowering: parameter evaluation into IrBlockKind.
 use crate::realize::tf_to_ss;
 use crate::types::{
-    DtcConv, DtcRound, IrBlockKind, LogicOp, MathOp, RelOp, SampleTime, SqrtOp, TrigOp,
+    DtcConv, DtcRound, Extrap1, Interp1, IrBlockKind, LogicOp, MathOp, RelOp, SampleTime, SqrtOp,
+    TrigOp,
 };
 use sim_core::diag::{codes::*, Diagnostic, Location};
 use sim_core::expr::{parse_value_in, Matrix};
@@ -386,6 +387,53 @@ pub fn lower_block_in(
             )
         }
         "Scope" => (IrBlockKind::Scope, None),
+        "Lookup_n-D" => {
+            if l.scalar("NumberOfTableDimensions")? != 1.0 {
+                return Err(l.unsupported("only 1-D lookup tables are supported"));
+            }
+            let interp = match l.text("InterpMethod")? {
+                "Linear point-slope" | "Linear Lagrange" => Interp1::Linear,
+                "Flat" => Interp1::Flat,
+                "Nearest" => Interp1::Nearest,
+                "Above" => Interp1::Above,
+                other => {
+                    return Err(
+                        l.unsupported(format!("interpolation method '{other}' is not supported"))
+                    )
+                }
+            };
+            let extrap = match l.text("ExtrapMethod")? {
+                "Linear" => Extrap1::Linear,
+                "Clip" => Extrap1::Clip,
+                other => {
+                    return Err(
+                        l.unsupported(format!("extrapolation method '{other}' is not supported"))
+                    )
+                }
+            };
+            let bp = l.vector("BreakpointsForDimension1")?;
+            let table = l.vector("Table")?;
+            if bp.len() != table.len() || bp.len() < 2 {
+                return Err(
+                    l.domain("breakpoints and table must have the same length of at least 2")
+                );
+            }
+            if bp.iter().chain(&table).any(|v| !v.is_finite()) {
+                return Err(l.domain("breakpoints and table must be finite"));
+            }
+            if bp.windows(2).any(|w| w[1] <= w[0]) {
+                return Err(l.domain("breakpoints must be strictly increasing"));
+            }
+            (
+                IrBlockKind::Lookup1D {
+                    bp,
+                    table,
+                    interp,
+                    extrap,
+                },
+                l.st()?,
+            )
+        }
         "Display" => (IrBlockKind::Display, None),
         "ToWorkspace" => {
             let variable = l.text("VariableName")?.trim().to_string();

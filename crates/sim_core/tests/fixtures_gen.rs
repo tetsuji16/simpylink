@@ -356,6 +356,56 @@ pub fn fixtures() -> Vec<Model> {
             ln(7, (10, 1), (11, 1)),
         ],
     ));
+    // Clock -> four 1-D Lookup Tables -> Scope(4) (#173)
+    let lut = |sid, name: &str, interp: &str, extrap: &str, y| {
+        blk(
+            sid,
+            "Lookup_n-D",
+            name,
+            130.0,
+            y,
+            &[
+                ("BreakpointsForDimension1", "[0 1 2]"),
+                ("Table", "[0 10 40]"),
+                ("InterpMethod", interp),
+                ("ExtrapMethod", extrap),
+            ],
+        )
+    };
+    let mut clock_line = ln(1, (1, 1), (2, 1));
+    for (k, dst) in [3u32, 4, 5].into_iter().enumerate() {
+        clock_line.branches.push(Branch {
+            tap: TapPoint {
+                segment: 0,
+                t: 0.2 * (k as f64 + 1.0),
+            },
+            points: vec![],
+            dst: Some(pr(dst, 1)),
+            branches: vec![],
+        });
+    }
+    v.push(model(
+        "lookup1d",
+        2.5,
+        0.5,
+        1e-3,
+        1e-6,
+        vec![
+            blk(1, "Clock", "Clock", 30.0, 100.0, &[]),
+            lut(2, "1-D Lookup Table", "Linear point-slope", "Linear", 30.0),
+            lut(3, "1-D Lookup Table1", "Linear point-slope", "Clip", 90.0),
+            lut(4, "1-D Lookup Table2", "Flat", "Clip", 150.0),
+            lut(5, "1-D Lookup Table3", "Nearest", "Clip", 210.0),
+            blk(6, "Scope", "Scope", 230.0, 100.0, &[("NumInputPorts", "4")]),
+        ],
+        vec![
+            clock_line,
+            ln(2, (2, 1), (6, 1)),
+            ln(3, (3, 1), (6, 2)),
+            ln(4, (4, 1), (6, 3)),
+            ln(5, (5, 1), (6, 4)),
+        ],
+    ));
     v.push(model(
         "first_order_lag",
         1.0,

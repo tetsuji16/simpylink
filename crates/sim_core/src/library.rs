@@ -66,7 +66,7 @@ pub struct BlockSpec {
 }
 
 /// Library headings in display order.
-pub const LIBRARIES: [&str; 10] = [
+pub const LIBRARIES: [&str; 11] = [
     "Sources",
     "Sinks",
     "Math Operations",
@@ -77,6 +77,7 @@ pub const LIBRARIES: [&str; 10] = [
     "Ports & Subsystems",
     "Signal Routing",
     "Signal Attributes",
+    "Lookup Tables",
 ];
 
 const fn p(
@@ -1012,6 +1013,51 @@ static REGISTRY: &[BlockSpec] = &[
         ports: ports_1_1,
         base_name: "Data Type Conversion",
         description: "Convert the input to another data type (computed in double)",
+    },
+    BlockSpec {
+        block_type: "Lookup_n-D",
+        display_name: "1-D Lookup Table",
+        library: "Lookup Tables",
+        default_size: (50.0, 40.0),
+        params: &[
+            p("NumberOfTableDimensions", "Number of table dimensions", "1", SCALAR),
+            p(
+                "Table",
+                "Table data",
+                "[-0.9999092042625951 -0.999329299739067 -0.9950547536867305 -0.9640275800758169 -0.7615941559557649 0 0.7615941559557649 0.9640275800758169 0.9950547536867305 0.999329299739067 0.9999092042625951]",
+                VECTOR,
+            ),
+            p(
+                "BreakpointsForDimension1",
+                "Breakpoints 1",
+                "[-5 -4 -3 -2 -1 0 1 2 3 4 5]",
+                VECTOR,
+            ),
+            p(
+                "InterpMethod",
+                "Interpolation method",
+                "Linear point-slope",
+                ParamKind::Enum(&[
+                    "Linear point-slope",
+                    "Linear Lagrange",
+                    "Flat",
+                    "Nearest",
+                    "Above",
+                    "Cubic spline",
+                    "Akima spline",
+                ]),
+            ),
+            p(
+                "ExtrapMethod",
+                "Extrapolation method",
+                "Linear",
+                ParamKind::Enum(&["Linear", "Clip", "Cubic spline", "Akima spline"]),
+            ),
+            p("SampleTime", "Sample time (-1 for inherited)", "-1", ST),
+        ],
+        ports: ports_1_1,
+        base_name: "1-D Lookup Table",
+        description: "Linear interpolation in a 1-D table",
     },
 ];
 

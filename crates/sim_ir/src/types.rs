@@ -179,6 +179,13 @@ pub enum IrBlockKind {
         threshold: f64,
     },
     Scope,
+    /// 1-D Lookup Table (#173).
+    Lookup1D {
+        bp: Vec<f64>,
+        table: Vec<f64>,
+        interp: Interp1,
+        extrap: Extrap1,
+    },
     /// Display sink, logged as a channel (#172).
     Display,
     /// To Workspace sink, logged as a channel named `variable` (#172).
@@ -295,6 +302,7 @@ impl IrBlockKind {
             | IrBlockKind::Display
             | IrBlockKind::ToWorkspace { .. }
             | IrBlockKind::DataTypeConversion { .. }
+            | IrBlockKind::Lookup1D { .. }
             | IrBlockKind::Terminator
             | IrBlockKind::Outport { .. }
             | IrBlockKind::ZeroOrderHold => true,
@@ -462,6 +470,44 @@ pub enum LogicOp {
     Xor,
     Nxor,
     Not,
+}
+
+/// Interpolation of a 1-D Lookup Table (#173).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interp1 {
+    Linear,
+    Flat,
+    Nearest,
+    Above,
+}
+
+/// Extrapolation of a 1-D Lookup Table (#173).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extrap1 {
+    Linear,
+    Clip,
+}
+
+impl Interp1 {
+    /// Name passed to the generated `_lookup1d` helper.
+    pub fn py_name(self) -> &'static str {
+        match self {
+            Interp1::Linear => "linear",
+            Interp1::Flat => "flat",
+            Interp1::Nearest => "nearest",
+            Interp1::Above => "above",
+        }
+    }
+}
+
+impl Extrap1 {
+    /// Name passed to the generated `_lookup1d` helper.
+    pub fn py_name(self) -> &'static str {
+        match self {
+            Extrap1::Linear => "linear",
+            Extrap1::Clip => "clip",
+        }
+    }
 }
 
 /// What a Data Type Conversion computes (#172).

@@ -144,6 +144,10 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
             items.push(("WIDTH", py_float(*width_frac)?));
             items.push(("DELAY", py_float(*delay)?));
         }
+        IrBlockKind::Lookup1D { bp, table, .. } => {
+            items.push(("BP", py_list(bp)?));
+            items.push(("TABLE", py_list(table)?));
+        }
         IrBlockKind::Ramp { slope, start, x0 } => {
             items.push(("SLOPE", py_float(*slope)?));
             items.push(("START", py_float(*start)?));
@@ -354,6 +358,31 @@ const TO_INT_HELPER: &str = r#"def _to_int(v, bits, signed, mode, saturate):
         return float(min(max(r, lo), hi))
     return float((r - lo) % (2 ** bits) + lo)"#;
 
+/// 1-D table lookup of Lookup_n-D (#173), emitted only when used.
+const LOOKUP1D_HELPER: &str = r#"import bisect
+
+
+def _lookup1d(u, bp, table, interp, extrap):
+    """1-D table lookup with Simulink's interpolation and extrapolation rules."""
+    if u != u:
+        return math.nan
+    n = len(bp)
+    if u < bp[0] or u > bp[-1]:
+        if extrap == "linear" and interp == "linear":
+            i = 0 if u < bp[0] else n - 2
+            return table[i] + (u - bp[i]) * (table[i + 1] - table[i]) / (bp[i + 1] - bp[i])
+        return table[0] if u < bp[0] else table[-1]
+    if u == bp[-1]:
+        return table[-1]
+    i = bisect.bisect_right(bp, u) - 1
+    if interp == "flat":
+        return table[i]
+    if interp == "nearest":
+        return table[i + 1] if u >= (bp[i] + bp[i + 1]) / 2 else table[i]
+    if interp == "above":
+        return table[i] if u == bp[i] else table[i + 1]
+    return table[i] + (u - bp[i]) * (table[i + 1] - table[i]) / (bp[i + 1] - bp[i])"#;
+
 fn period(b: &IrBlock) -> R<String> {
     match b.sample_time {
         sim_ir::SampleTime::Discrete { period, .. } => py_float(period),
@@ -553,6 +582,12 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         | IrBlockKind::ToWorkspace { .. }
         | IrBlockKind::Terminator
         | IrBlockKind::Outport { .. } => return Ok(None),
+        IrBlockKind::Lookup1D { interp, extrap, .. } => format!(
+            "_lookup1d({}, {vb}_BP, {vb}_TABLE, \"{}\", \"{}\")",
+            c.u(b, 0),
+            interp.py_name(),
+            extrap.py_name()
+        ),
         IrBlockKind::DataTypeConversion { conv } => {
             let u = c.u(b, 0);
             match conv {
@@ -583,6 +618,12 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
             })
         }
     }))
+}
+
+/// A plain Python list of floats, "[a, b]".
+fn py_list(v: &[f64]) -> R<String> {
+    let items: R<Vec<String>> = v.iter().map(|x| py_float(*x)).collect();
+    Ok(format!("[{}]", items?.join(", ")))
 }
 
 /// A scalar as a float, a matrix as a list of row lists.
@@ -823,6 +864,17 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         )
     }) {
         for line in TO_INT_HELPER.lines() {
+            w.line(line);
+        }
+        w.blank();
+        w.blank();
+    }
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, IrBlockKind::Lookup1D { .. }))
+    {
+        for line in LOOKUP1D_HELPER.lines() {
             w.line(line);
         }
         w.blank();
