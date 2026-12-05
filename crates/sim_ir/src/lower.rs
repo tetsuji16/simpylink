@@ -522,6 +522,59 @@ pub fn lower_block_in(
             },
             l.st()?,
         ),
+        "Delay" => {
+            if l.text("DelayLengthSource")? != "Dialog"
+                || l.text("InitialConditionSource")? != "Dialog"
+            {
+                return Err(l.unsupported(
+                    "Delay with a delay length or initial condition input port is not supported",
+                ));
+            }
+            let len = l.scalar("DelayLength")?;
+            if !(len.is_finite() && len >= 0.0 && len.fract() == 0.0) || len > 1e6 {
+                return Err(l.domain("delay length must be a non-negative integer"));
+            }
+            let v = parse_value_in(l.raw("InitialCondition")?, l.ws)
+                .map_err(|e| l.eval_err("InitialCondition", e))?;
+            let Some(x0) = v.as_scalar() else {
+                return Err(l.unsupported("vector initial conditions of Delay are not supported"));
+            };
+            if !x0.is_finite() {
+                return Err(l.domain("InitialCondition must be finite"));
+            }
+            (
+                IrBlockKind::Delay {
+                    n: len as usize,
+                    x0,
+                },
+                l.st()?,
+            )
+        }
+        "DiscreteTransferFcn" => {
+            let den = l.vector("Denominator")?;
+            if den.first().is_none_or(|d| *d == 0.0) {
+                return Err(l.domain("the leading denominator coefficient must not be zero"));
+            }
+            let (a, b, c, d) = tf_to_ss(&l.vector("Numerator")?, &den).map_err(|e| l.domain(e))?;
+            let n = a.rows;
+            let x0v = parse_value_in(l.raw("InitialStates")?, l.ws)
+                .map_err(|e| l.eval_err("InitialStates", e))?;
+            let x0 = match (x0v.as_scalar(), x0v.as_vector()) {
+                (Some(s), _) => vec![s; n],
+                (None, Some(v)) if v.len() == n => v,
+                _ => {
+                    return Err(Diagnostic::error(
+                        E_DIMENSION,
+                        format!(
+                            "'{}': InitialStates must be a scalar or have {n} elements",
+                            l.b.name
+                        ),
+                        l.loc.clone(),
+                    ))
+                }
+            };
+            (IrBlockKind::DiscreteTransferFcn { a, b, c, d, x0 }, l.st()?)
+        }
         "DiscreteIntegrator" => {
             if l.text("IntegratorMethod")? != "Integration: Forward Euler" {
                 return Err(l.unsupported("only 'Integration: Forward Euler' is supported yet"));

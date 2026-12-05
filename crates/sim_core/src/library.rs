@@ -1059,6 +1059,47 @@ static REGISTRY: &[BlockSpec] = &[
         base_name: "1-D Lookup Table",
         description: "Linear interpolation in a 1-D table",
     },
+    BlockSpec {
+        block_type: "Delay",
+        display_name: "Delay",
+        library: "Discrete",
+        default_size: (35.0, 34.0),
+        params: &[
+            p("DelayLength", "Delay length", "2", SCALAR),
+            p("InitialCondition", "Initial condition", "0.0", SCALAR),
+            p("SampleTime", "Sample time (-1 for inherited)", "-1", ST),
+            p(
+                "DelayLengthSource",
+                "Delay length source",
+                "Dialog",
+                ParamKind::Enum(&["Dialog", "Input port"]),
+            ),
+            p(
+                "InitialConditionSource",
+                "Initial condition source",
+                "Dialog",
+                ParamKind::Enum(&["Dialog", "Input port"]),
+            ),
+        ],
+        ports: ports_1_1,
+        base_name: "Delay",
+        description: "Delay the input by a fixed number of samples",
+    },
+    BlockSpec {
+        block_type: "DiscreteTransferFcn",
+        display_name: "Discrete Transfer Fcn",
+        library: "Discrete",
+        default_size: (65.0, 40.0),
+        params: &[
+            p("Numerator", "Numerator", "[1]", VECTOR),
+            p("Denominator", "Denominator", "[1 0.5]", VECTOR),
+            p("InitialStates", "Initial states", "0", VECTOR),
+            p("SampleTime", "Sample time (-1 for inherited)", "-1", ST),
+        ],
+        ports: ports_1_1,
+        base_name: "Discrete Transfer Fcn",
+        description: "Discrete transfer function num(z)/den(z)",
+    },
 ];
 
 /// All block specs.

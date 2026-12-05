@@ -406,6 +406,69 @@ pub fn fixtures() -> Vec<Model> {
             ln(5, (5, 1), (6, 4)),
         ],
     ));
+    // Delay and Discrete Transfer Fcn (#174)
+    let mut step1 = step(3, "0", "1");
+    step1.name = "Step1".into();
+    v.push(model(
+        "delay_dtf",
+        3.0,
+        0.5,
+        1e-3,
+        1e-6,
+        vec![
+            step(1, "0.5", "1"),
+            blk(
+                2,
+                "Delay",
+                "Delay",
+                130.0,
+                50.0,
+                &[("DelayLength", "2"), ("SampleTime", "0.5")],
+            ),
+            step1,
+            blk(
+                4,
+                "DiscreteTransferFcn",
+                "Discrete Transfer Fcn",
+                130.0,
+                110.0,
+                &[
+                    ("Numerator", "[1]"),
+                    ("Denominator", "[1 -0.5]"),
+                    ("SampleTime", "1"),
+                ],
+            ),
+            blk(
+                5,
+                "DiscreteTransferFcn",
+                "Discrete Transfer Fcn1",
+                130.0,
+                170.0,
+                &[
+                    ("Numerator", "[1 0.5]"),
+                    ("Denominator", "[1 -0.5]"),
+                    ("SampleTime", "1"),
+                ],
+            ),
+            // Two Scopes: one block inheriting two discrete rates is multirate (#93).
+            scope(6, 260.0),
+            blk(
+                7,
+                "Scope",
+                "Scope1",
+                260.0,
+                140.0,
+                &[("NumInputPorts", "2")],
+            ),
+        ],
+        vec![
+            ln(1, (1, 1), (2, 1)),
+            ln(2, (2, 1), (6, 1)),
+            ln_branch(3, (3, 1), (4, 1), (5, 1)),
+            ln(4, (4, 1), (7, 1)),
+            ln(5, (5, 1), (7, 2)),
+        ],
+    ));
     v.push(model(
         "first_order_lag",
         1.0,

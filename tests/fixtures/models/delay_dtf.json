@@ -1,0 +1,221 @@
+{
+  "format": "simpylink-model",
+  "format_version": 1,
+  "name": "delay_dtf",
+  "config": {
+    "start_time": 0.0,
+    "stop_time": 3.0,
+    "solver": "auto",
+    "rel_tol": 0.001,
+    "abs_tol": 1e-6,
+    "max_step": null,
+    "output_step": 0.5
+  },
+  "next_sid": 8,
+  "next_line_id": 6,
+  "root": {
+    "blocks": [
+      {
+        "sid": 1,
+        "block_type": "Step",
+        "name": "Step",
+        "position": [
+          50.0,
+          50.0,
+          80.0,
+          80.0
+        ],
+        "orientation": "right",
+        "params": {
+          "After": "1",
+          "Before": "0",
+          "SampleTime": "0",
+          "Time": "0.5"
+        }
+      },
+      {
+        "sid": 2,
+        "block_type": "Delay",
+        "name": "Delay",
+        "position": [
+          130.0,
+          50.0,
+          165.0,
+          84.0
+        ],
+        "orientation": "right",
+        "params": {
+          "DelayLength": "2",
+          "DelayLengthSource": "Dialog",
+          "InitialCondition": "0.0",
+          "InitialConditionSource": "Dialog",
+          "SampleTime": "0.5"
+        }
+      },
+      {
+        "sid": 3,
+        "block_type": "Step",
+        "name": "Step1",
+        "position": [
+          50.0,
+          50.0,
+          80.0,
+          80.0
+        ],
+        "orientation": "right",
+        "params": {
+          "After": "1",
+          "Before": "0",
+          "SampleTime": "0",
+          "Time": "0"
+        }
+      },
+      {
+        "sid": 4,
+        "block_type": "DiscreteTransferFcn",
+        "name": "Discrete Transfer Fcn",
+        "position": [
+          130.0,
+          110.0,
+          195.0,
+          150.0
+        ],
+        "orientation": "right",
+        "params": {
+          "Denominator": "[1 -0.5]",
+          "InitialStates": "0",
+          "Numerator": "[1]",
+          "SampleTime": "1"
+        }
+      },
+      {
+        "sid": 5,
+        "block_type": "DiscreteTransferFcn",
+        "name": "Discrete Transfer Fcn1",
+        "position": [
+          130.0,
+          170.0,
+          195.0,
+          210.0
+        ],
+        "orientation": "right",
+        "params": {
+          "Denominator": "[1 -0.5]",
+          "InitialStates": "0",
+          "Numerator": "[1 0.5]",
+          "SampleTime": "1"
+        }
+      },
+      {
+        "sid": 6,
+        "block_type": "Scope",
+        "name": "Scope",
+        "position": [
+          260.0,
+          49.0,
+          290.0,
+          81.0
+        ],
+        "orientation": "right",
+        "params": {
+          "NumInputPorts": "1"
+        }
+      },
+      {
+        "sid": 7,
+        "block_type": "Scope",
+        "name": "Scope1",
+        "position": [
+          260.0,
+          140.0,
+          290.0,
+          172.0
+        ],
+        "orientation": "right",
+        "params": {
+          "NumInputPorts": "2"
+        }
+      }
+    ],
+    "lines": [
+      {
+        "id": 1,
+        "src": {
+          "block": 1,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 2,
+          "port": 1
+        },
+        "branches": []
+      },
+      {
+        "id": 2,
+        "src": {
+          "block": 2,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 6,
+          "port": 1
+        },
+        "branches": []
+      },
+      {
+        "id": 3,
+        "src": {
+          "block": 3,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 4,
+          "port": 1
+        },
+        "branches": [
+          {
+            "tap": {
+              "segment": 0,
+              "t": 0.5
+            },
+            "points": [],
+            "dst": {
+              "block": 5,
+              "port": 1
+            },
+            "branches": []
+          }
+        ]
+      },
+      {
+        "id": 4,
+        "src": {
+          "block": 4,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 7,
+          "port": 1
+        },
+        "branches": []
+      },
+      {
+        "id": 5,
+        "src": {
+          "block": 5,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 7,
+          "port": 2
+        },
+        "branches": []
+      }
+    ]
+  }
+}

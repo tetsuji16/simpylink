@@ -144,6 +144,18 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
             items.push(("WIDTH", py_float(*width_frac)?));
             items.push(("DELAY", py_float(*delay)?));
         }
+        IrBlockKind::Delay { x0, .. } => items.push(("INITIAL_CONDITION", py_float(*x0)?)),
+        IrBlockKind::DiscreteTransferFcn { a, b: bv, c, d, x0 } => {
+            if a.rows > 0 {
+                items.push(("A", py_matrix(a)?));
+                items.push(("B", py_vector(bv)?));
+                items.push(("C", py_vector(c)?));
+            }
+            items.push(("D", py_float(*d)?));
+            if a.rows > 0 {
+                items.push(("X0", py_vector(x0)?));
+            }
+        }
         IrBlockKind::Lookup1D { bp, table, .. } => {
             items.push(("BP", py_list(bp)?));
             items.push(("TABLE", py_list(table)?));
@@ -582,6 +594,22 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         | IrBlockKind::ToWorkspace { .. }
         | IrBlockKind::Terminator
         | IrBlockKind::Outport { .. } => return Ok(None),
+        IrBlockKind::Delay { n: 0, .. } => c.u(b, 0),
+        IrBlockKind::Delay { .. } => format!("d[{d0}]"),
+        IrBlockKind::DiscreteTransferFcn { a, d, .. } => {
+            let dr = b
+                .disc_state
+                .as_ref()
+                .map(|r| format!("{}:{}", r.start, r.end))
+                .unwrap_or_default();
+            if a.rows == 0 {
+                format!("{vb}_D * {}", c.u(b, 0))
+            } else if *d == 0.0 {
+                format!("float({vb}_C @ d[{dr}])")
+            } else {
+                format!("float({vb}_C @ d[{dr}]) + {vb}_D * {}", c.u(b, 0))
+            }
+        }
         IrBlockKind::Lookup1D { interp, extrap, .. } => format!(
             "_lookup1d({}, {vb}_BP, {vb}_TABLE, \"{}\", \"{}\")",
             c.u(b, 0),
@@ -786,6 +814,12 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
                 d0.extend(initial_entries(b, &vb))
             }
             IrBlockKind::ZeroOrderHold if b.disc_state.is_some() => d0.push("0.0".to_string()),
+            IrBlockKind::Delay { n, .. } => {
+                d0.extend(std::iter::repeat_n(format!("{vb}_INITIAL_CONDITION"), *n))
+            }
+            IrBlockKind::DiscreteTransferFcn { a, .. } if a.rows > 0 => {
+                d0.push(format!("*{vb}_X0"))
+            }
             _ => {}
         }
     }
@@ -1003,6 +1037,25 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
             IrBlockKind::ZeroOrderHold => w.line(&format!("d_next[{}] = {}", r.start, c.uy(b, 0))),
             IrBlockKind::DiscreteIntegrator { .. } => w.line(&format!(
                 "d_next[{ix}] = d[{ix}] + {vb}_GAIN_VALUE * {vb}_SAMPLE_TIME * {}",
+                c.uy(b, 0)
+            )),
+            // Shift the delay line by one sample (#174).
+            IrBlockKind::Delay { .. } => {
+                let last = r.end - 1;
+                if r.len() > 1 {
+                    w.line(&format!(
+                        "d_next[{}:{last}] = d[{}:{}]",
+                        r.start,
+                        r.start + 1,
+                        r.end
+                    ));
+                }
+                w.line(&format!("d_next[{last}] = {}", c.uy(b, 0)));
+            }
+            IrBlockKind::DiscreteTransferFcn { .. } => w.line(&format!(
+                "d_next[{0}:{1}] = {vb}_A @ d[{0}:{1}] + {vb}_B * {2}",
+                r.start,
+                r.end,
                 c.uy(b, 0)
             )),
             _ => {}

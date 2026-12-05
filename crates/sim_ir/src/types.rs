@@ -179,6 +179,19 @@ pub enum IrBlockKind {
         threshold: f64,
     },
     Scope,
+    /// Delay by `n` samples (#174); `n == 0` passes the input through.
+    Delay {
+        n: usize,
+        x0: f64,
+    },
+    /// Discrete transfer function realised in controllable canonical form (#174).
+    DiscreteTransferFcn {
+        a: Matrix,
+        b: Vec<f64>,
+        c: Vec<f64>,
+        d: f64,
+        x0: Vec<f64>,
+    },
     /// 1-D Lookup Table (#173).
     Lookup1D {
         bp: Vec<f64>,
@@ -265,7 +278,10 @@ impl IrBlockKind {
     pub fn direct_feedthrough(&self) -> bool {
         // Every kind is listed so that a new block kind must decide here (#205).
         match self {
-            IrBlockKind::TransferFcn { d, .. } | IrBlockKind::StateSpace { d, .. } => *d != 0.0,
+            IrBlockKind::TransferFcn { d, .. }
+            | IrBlockKind::StateSpace { d, .. }
+            | IrBlockKind::DiscreteTransferFcn { d, .. } => *d != 0.0,
+            IrBlockKind::Delay { n, .. } => *n == 0,
             // Output = P*u + I-state + D*N*(u - filter state): without P and D the
             // input does not reach the output in the same step (#205, unverified
             // against Simulink).
@@ -350,6 +366,8 @@ impl IrBlockKind {
             IrBlockKind::UnitDelay { .. }
             | IrBlockKind::DiscreteIntegrator { .. }
             | IrBlockKind::ZeroOrderHold => 1,
+            IrBlockKind::Delay { n, .. } => *n,
+            IrBlockKind::DiscreteTransferFcn { a, .. } => a.rows,
             _ => 0,
         }
     }
