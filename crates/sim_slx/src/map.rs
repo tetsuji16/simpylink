@@ -69,8 +69,8 @@ pub struct SlxImport {
     pub preserved: PreservedData,
 }
 
-const BD: &str = "simulink/blockdiagram.xml";
-const ROOT_SYS: &str = "simulink/systems/system_root.xml";
+pub(crate) const BD: &str = "simulink/blockdiagram.xml";
+pub(crate) const ROOT_SYS: &str = "simulink/systems/system_root.xml";
 
 /// Loads a part that the model cannot be read without.
 ///
@@ -1508,14 +1508,14 @@ fn import_callback_scripts(pkg: &OpcPackage, dir: &Path, imp: &mut SlxImport) {
 
 // ------------------------------------------------------------------ writing
 
-fn p_el(name: &str, value: &str) -> XmlElement {
+pub(crate) fn p_el(name: &str, value: &str) -> XmlElement {
     let mut e = XmlElement::new("P");
     e.set_attr("Name", name);
     e.set_text(value);
     e
 }
 
-fn fmt_num(v: f64) -> String {
+pub(crate) fn fmt_num(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 {
         format!("{}", v as i64)
     } else {
@@ -1562,7 +1562,7 @@ const RAMP_SOURCE: &str = "simulink/Sources/Ramp";
 /// Mask parameters of the Ramp block, as named in its InstanceData.
 const RAMP_PARAMS: [&str; 3] = ["slope", "start", "InitialOutput"];
 
-fn system_el(
+pub(crate) fn system_el(
     sys: &System,
     split: bool,
     parts: &mut Vec<(String, XmlElement)>,
@@ -1679,7 +1679,7 @@ fn system_el(
     s
 }
 
-fn doc(root: XmlElement) -> Vec<u8> {
+pub(crate) fn doc(root: XmlElement) -> Vec<u8> {
     let d = XmlDocument {
         nodes: vec![
             XmlNode::Decl("xml version=\"1.0\" encoding=\"utf-8\"".into()),
@@ -1701,62 +1701,10 @@ pub fn write_slx_bytes(
         patch_solver_settings(&mut package, model, preserved)?;
         return write_package(&package);
     }
-    let split = preserved.map(|p| p.split_systems).unwrap_or(false);
-    let mut extra = vec![];
-    let root_sys = system_el(
-        &model.root,
-        split,
-        &mut extra,
-        preserved.map(|p| &p.sid_map),
-    );
-    // Exporting a model that was not imported has no original package to patch.
-    let mut pkg = preserved.map(|p| p.package.clone()).unwrap_or_default();
-    if pkg.part("[Content_Types].xml").is_none() {
-        pkg.set_part(
-            "[Content_Types].xml",
-            br#"<?xml version="1.0" encoding="utf-8"?>
-<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/vnd.mathworks.simulink.model+xml"/><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/></Types>"#
-                .to_vec(),
-        );
-        pkg.set_part(
-            "_rels/.rels",
-            br#"<?xml version="1.0" encoding="utf-8"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="blockDiagram" Target="simulink/blockdiagram.xml" Type="http://schemas.mathworks.com/simulink/2010/relationships/blockDiagram"/></Relationships>"#
-                .to_vec(),
-        );
-    }
-    if split {
-        pkg.parts
-            .retain(|p| !p.name.starts_with("simulink/systems/"));
-        pkg.set_part(ROOT_SYS, doc(root_sys));
-        for (name, el) in extra {
-            pkg.set_part(&name, doc(el));
-        }
-    } else {
-        let mut info = XmlElement::new("ModelInformation");
-        info.set_attr("Version", "1.0");
-        let mut m = XmlElement::new("Model");
-        m.set_attr("Name", &model.name);
-        let c = &model.config;
-        m.push(p_el("StartTime", &fmt_num(c.start_time)));
-        m.push(p_el("StopTime", &fmt_num(c.stop_time)));
-        m.push(p_el("RelTol", &format!("{}", c.rel_tol)));
-        m.push(p_el("AbsTol", &format!("{}", c.abs_tol)));
-        let solver = c.solver.simulink_name();
-        m.push(p_el("Solver", solver));
-        m.push(p_el("SolverName", solver));
-        if c.solver.is_fixed_step() {
-            let step = c
-                .fixed_step
-                .map(|h| format!("{h}"))
-                .unwrap_or_else(|| "auto".into());
-            m.push(p_el("FixedStep", &step));
-        }
-        m.push(root_sys);
-        info.push(m);
-        pkg.set_part(BD, doc(info));
-    }
-    write_package(&pkg)
+    write_package(&crate::create::create_package(
+        model,
+        &crate::create::utc_now(),
+    ))
 }
 
 /// Writes an SLX file (never overwrites an existing file).

@@ -3,6 +3,7 @@
 //! Layers: `opc` (ZIP/OPC, lossless) → `xml` (lossless XML tree) → `map` (SLX ⇔ Model, best effort).
 //! The SLX internal format is not public; `map` is based on observed structure and is
 //! **not verified against Simulink R2026b** (see issue M5-01).
+mod create;
 pub mod error;
 pub mod map;
 pub mod opc;

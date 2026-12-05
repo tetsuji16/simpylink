@@ -376,23 +376,16 @@ fn new_and_preserved_exports_roundtrip_block_orientations() {
         new_orientations
     );
     let generated_package = read_package(&generated).unwrap();
+    // New packages keep the root system in system_root.xml (#177).
     let generated_root = parse_xml(
-        "simulink/blockdiagram.xml",
+        "simulink/systems/system_root.xml",
         &generated_package
-            .part("simulink/blockdiagram.xml")
+            .part("simulink/systems/system_root.xml")
             .unwrap()
             .data,
     )
     .unwrap();
-    let generated_system = generated_root
-        .root()
-        .unwrap()
-        .children_named("Model")
-        .next()
-        .unwrap()
-        .children_named("System")
-        .next()
-        .unwrap();
+    let generated_system = generated_root.root().unwrap();
     let encoded: Vec<_> = generated_system
         .children_named("Block")
         .map(|block| {
@@ -847,7 +840,7 @@ fn opaque_port_counts_preserve_lines_and_aggregate_physical_connections() {
     let package = read_package(&out).unwrap();
     let xml = String::from_utf8_lossy(
         package
-            .part("simulink/blockdiagram.xml")
+            .part("simulink/systems/system_root.xml")
             .map(|p| p.data.as_slice())
             .unwrap_or_default(),
     );
@@ -1116,7 +1109,7 @@ fn ramp_is_a_library_reference() {
     let xml = pkg
         .parts
         .iter()
-        .find(|p| p.name.ends_with("blockdiagram.xml"))
+        .find(|p| p.name.ends_with("system_root.xml"))
         .map(|p| String::from_utf8_lossy(&p.data).to_string())
         .unwrap();
     assert!(
@@ -1160,7 +1153,7 @@ fn line_points_are_read_and_written() {
         .unwrap()
         .parts
         .iter()
-        .find(|p| p.name.ends_with("blockdiagram.xml"))
+        .find(|p| p.name.ends_with("system_root.xml"))
         .map(|p| String::from_utf8_lossy(&p.data).to_string())
         .unwrap();
     for p in ["[20, 0]", "[0, 30]", "[0, 90]"] {
@@ -1183,4 +1176,74 @@ fn malformed_line_points_are_routed_automatically() {
         .filter(|w| w.contains("Points"))
         .collect();
     assert_eq!(warnings.len(), 1, "{:?}", imp.report.warnings);
+}
+
+/// #177: a model that was not imported is written as a full XML package.
+#[test]
+fn new_packages_have_the_observed_parts_and_roundtrip() {
+    for name in ["step_gain_scope", "subsystem_gain", "pi_loop"] {
+        let mut m = fx(name);
+        m.config.max_step = Some(0.25);
+        let out = write_slx_bytes(&m, None).unwrap();
+        let pkg = read_package(&out).unwrap();
+        let names: Vec<&str> = pkg.parts.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            &names[..7],
+            &[
+                "[Content_Types].xml",
+                "_rels/.rels",
+                "metadata/coreProperties.xml",
+                "simulink/blockdiagram.xml",
+                "simulink/configSetInfo.xml",
+                "simulink/configSet0.xml",
+                "simulink/systems/system_root.xml",
+            ],
+            "{name}"
+        );
+        if name == "subsystem_gain" {
+            assert_eq!(names[7], "simulink/systems/system_2.xml");
+        }
+        let core = String::from_utf8_lossy(&pkg.part("metadata/coreProperties.xml").unwrap().data)
+            .to_string();
+        assert!(core.contains("<cp:category>model</cp:category>"));
+        assert!(!core.contains("cp:version"));
+        let back = read_slx_bytes(&out, &m.name).unwrap();
+        assert!(back.report.unsupported_blocks.is_empty(), "{name}");
+        // Line ids are internal counters and are renumbered on import.
+        assert_eq!(connections(&back.model), connections(&m), "{name}");
+        let strip = |s: &sim_core::model::System| {
+            s.blocks
+                .iter()
+                .map(|b| {
+                    (
+                        b.sid,
+                        b.block_type.clone(),
+                        b.name.clone(),
+                        b.params.clone(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(strip(&back.model.root), strip(&m.root), "{name}");
+        // SLX has no output step; the reader derives one from the stop time.
+        let mut config = back.model.config.clone();
+        config.output_step = m.config.output_step;
+        assert_eq!(config, m.config, "{name}");
+    }
+}
+
+/// #177: an empty model is still a valid package.
+#[test]
+fn empty_model_writes_a_valid_package() {
+    let m = sim_core::model::Model::new("empty");
+    let out = write_slx_bytes(&m, None).unwrap();
+    let back = read_slx_bytes(&out, "empty").unwrap();
+    assert!(back.model.root.blocks.is_empty());
+    let pkg = read_package(&out).unwrap();
+    let root = String::from_utf8_lossy(&pkg.part("simulink/systems/system_root.xml").unwrap().data)
+        .to_string();
+    assert!(
+        root.contains("<P Name=\"SIDHighWatermark\">0</P>"),
+        "{root}"
+    );
 }
