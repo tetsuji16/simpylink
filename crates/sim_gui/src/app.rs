@@ -728,8 +728,20 @@ impl eframe::App for SimpylinkApp {
         panels::param_dialog(&ctx, &mut self.state);
         panels::settings_dialog(&ctx, &mut self.state);
         if let Some(d) = self.state.variables_dialog.as_mut() {
-            if let Some(b) = crate::dialogs::variables::show(&ctx, d) {
-                self.state.variables_dialog_press(b);
+            use crate::dialogs::variables::VariablesEvent;
+            match crate::dialogs::variables::show(&ctx, d) {
+                Some(VariablesEvent::Button(b)) => self.state.variables_dialog_press(b),
+                Some(VariablesEvent::ImportM) => {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .add_filter("MATLAB script", &["m"])
+                        .pick_file()
+                    {
+                        if let Err(e) = self.state.import_m_into_variables_dialog(&p) {
+                            self.state.status = e;
+                        }
+                    }
+                }
+                None => {}
             }
         }
         panels::quick_insert(&ctx, &mut self.state, self.canvas_origin);

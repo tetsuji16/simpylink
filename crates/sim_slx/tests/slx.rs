@@ -881,3 +881,96 @@ fn relational_operator_entities_are_decoded() {
         Some(">")
     );
 }
+
+// ---- #158: variables from PreLoadFcn / InitFcn scripts
+
+fn slx_with_init(init: &str) -> Vec<u8> {
+    let root = br#"<System>
+  <Block BlockType="Constant" Name="Constant" SID="1"><P Name="Position">[20, 20, 50, 50]</P><P Name="Value">2</P></Block>
+  <Block BlockType="Gain" Name="Gain" SID="2"><P Name="Position">[100, 20, 130, 50]</P><P Name="Gain">Kp</P></Block>
+  <Block BlockType="Scope" Name="Scope" SID="3"><P Name="Position">[240, 20, 270, 52]</P></Block>
+  <Line><P Name="Src">1#out:1</P><P Name="Dst">2#in:1</P></Line>
+  <Line><P Name="Src">2#out:1</P><P Name="Dst">3#in:1</P></Line>
+</System>"#;
+    let bd = format!(
+        r#"<ModelInformation><Model Name="m"><P Name="InitFcn">{init}</P></Model></ModelInformation>"#
+    );
+    make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/blockdiagram.xml", bd.as_bytes()),
+        ("simulink/systems/system_root.xml", root),
+    ])
+}
+
+#[test]
+fn init_fcn_script_variables_are_imported() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    std::fs::write(&p, slx_with_init("init_params;")).unwrap();
+    std::fs::write(d.path().join("init_params.m"), "Kp = 3;\n").unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert_eq!(
+        imp.model.variables,
+        std::collections::BTreeMap::from([("Kp".to_string(), "3".to_string())])
+    );
+    assert!(
+        imp.report
+            .info
+            .contains(&"imported 1 variables from init_params.m (0 lines skipped)".to_string()),
+        "{:?}",
+        imp.report
+    );
+    // The Gain parameter `Kp` now validates against the imported variable.
+    let d = sim_core::validate::validate_model(&imp.model);
+    assert!(!sim_core::diag::has_errors(&d), "{d:?}");
+}
+
+#[test]
+fn callback_that_is_not_a_script_warns() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    std::fs::write(&p, slx_with_init("disp('hi')")).unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert!(imp
+        .report
+        .warnings
+        .iter()
+        .any(|w| w.contains("callback InitFcn is not a script name")));
+}
+
+#[test]
+fn missing_script_warns_but_imports() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    std::fs::write(&p, slx_with_init("run('params/setup')")).unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert!(imp.model.variables.is_empty());
+    assert!(
+        imp.report.warnings.iter().any(|w| w
+            == "InitFcn script 'params/setup.m' not found next to the model; variables may be undefined"),
+        "{:?}",
+        imp.report.warnings
+    );
+}
+
+#[test]
+fn callback_script_names() {
+    assert_eq!(
+        sim_slx::map::callback_script("init;").as_deref(),
+        Some("init.m")
+    );
+    assert_eq!(
+        sim_slx::map::callback_script(" Code_ABS ").as_deref(),
+        Some("Code_ABS.m")
+    );
+    assert_eq!(
+        sim_slx::map::callback_script("run('a/b.m')").as_deref(),
+        Some("a/b.m")
+    );
+    assert_eq!(
+        sim_slx::map::callback_script("run( 'x' );").as_deref(),
+        Some("x.m")
+    );
+    assert_eq!(sim_slx::map::callback_script("disp('hi')"), None);
+    assert_eq!(sim_slx::map::callback_script("a = 1;"), None);
+}

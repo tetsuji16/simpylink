@@ -325,6 +325,22 @@ impl AppState {
         ));
     }
 
+    /// Reads `path` and adds its assignments to the open Model Variables dialog (#158).
+    pub fn import_m_into_variables_dialog(&mut self, path: &Path) -> Result<(), String> {
+        let Some(d) = self.variables_dialog.as_mut() else {
+            return Ok(());
+        };
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+        let m = sim_core::workspace::parse_m_assignments(&String::from_utf8_lossy(&bytes));
+        let file = path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        d.import_m(&file, &m);
+        Ok(())
+    }
+
     /// Model Variables dialog button pressed.
     pub fn variables_dialog_press(&mut self, b: DialogButton) {
         let Some(d) = self.variables_dialog.as_mut() else {

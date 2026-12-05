@@ -1148,7 +1148,113 @@ pub fn read_slx(path: &Path) -> Result<SlxImport, SlxError> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "model".into());
-    read_slx_bytes(&std::fs::read(path)?, &name)
+    let bytes = std::fs::read(path)?;
+    let mut imp = read_slx_bytes(&bytes, &name)?;
+    let pkg = read_package(&bytes)?;
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    import_callback_scripts(&pkg, dir, &mut imp);
+    Ok(imp)
+}
+
+/// `PreLoadFcn` / `InitFcn` of the model, from `blockdiagram.xml` or `blockDiagram.json`.
+fn model_callbacks(pkg: &OpcPackage) -> Vec<(&'static str, String)> {
+    let mut out = vec![];
+    let json: Option<serde_json::Value> = pkg
+        .part("simulink/blockDiagram.json")
+        .and_then(|p| serde_json::from_slice(&p.data).ok());
+    let xml = pkg.part(BD).and_then(|p| parse_xml(BD, &p.data).ok());
+    for cb in ["PreLoadFcn", "InitFcn"] {
+        let from_xml = xml.as_ref().and_then(|d| {
+            let root = d.root()?;
+            let model = root
+                .children_named("Model")
+                .next()
+                .or((root.name == "Model").then_some(root))?;
+            model
+                .children_named("P")
+                .find(|p| p.attr("Name").as_deref() == Some(cb))
+                .map(|p| p.text())
+        });
+        let from_json = json
+            .as_ref()
+            .and_then(|v| v.get("BlockDiagram")?.get(cb)?.as_str().map(str::to_string));
+        if let Some(text) = from_xml.or(from_json) {
+            if !text.trim().is_empty() {
+                out.push((cb, text));
+            }
+        }
+    }
+    out
+}
+
+/// The script a callback runs: `name` / `name;` → `name.m`, `run('path')` → `path`
+/// (with `.m` added when missing). `None` for any other code.
+pub fn callback_script(code: &str) -> Option<String> {
+    let t = code.trim();
+    let bare = t.strip_suffix(';').unwrap_or(t).trim();
+    let mut chars = bare.chars();
+    if matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Some(format!("{bare}.m"));
+    }
+    let inner = bare
+        .strip_prefix("run")?
+        .trim_start()
+        .strip_prefix('(')?
+        .strip_suffix(')')?
+        .trim();
+    let file = inner.strip_prefix('\'')?.strip_suffix('\'')?;
+    if file.is_empty() || file.contains('\'') {
+        return None;
+    }
+    Some(if file.ends_with(".m") {
+        file.to_string()
+    } else {
+        format!("{file}.m")
+    })
+}
+
+/// Imports variables from the `.m` scripts that `PreLoadFcn` / `InitFcn` run (#158).
+///
+/// Only plain assignments are read ([`sim_core::workspace::parse_m_assignments`]); the
+/// scripts are looked up next to the model file. Later callbacks override earlier ones.
+fn import_callback_scripts(pkg: &OpcPackage, dir: &Path, imp: &mut SlxImport) {
+    for (cb, code) in model_callbacks(pkg) {
+        let Some(file) = callback_script(&code) else {
+            imp.report.warnings.push(format!(
+                "callback {cb} is not a script name; variables may be undefined"
+            ));
+            continue;
+        };
+        let path = dir.join(&file);
+        let text = match std::fs::read(&path) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(_) => {
+                imp.report.warnings.push(format!(
+                    "{cb} script '{file}' not found next to the model; variables may be undefined"
+                ));
+                continue;
+            }
+        };
+        let m = sim_core::workspace::parse_m_assignments(&text);
+        let n = m.assignments.len();
+        for (name, expr) in m.assignments {
+            imp.model.variables.insert(name, expr);
+        }
+        imp.report.info.push(format!(
+            "imported {n} variables from {file} ({} lines skipped)",
+            m.skipped.len()
+        ));
+    }
+    if pkg.part("simulink/modelWorkspace.mxarray").is_some() {
+        imp.report
+            .warnings
+            .push("model workspace (modelWorkspace.mxarray) is not imported".into());
+    }
+    if !imp.model.variables.is_empty() {
+        imp.model.format_version = imp.model.format_version.max(2);
+    }
 }
 
 // ------------------------------------------------------------------ writing

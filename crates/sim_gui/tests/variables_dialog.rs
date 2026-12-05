@@ -97,3 +97,26 @@ fn removing_every_row_clears_variables_and_format_version() {
     assert!(st.doc.history.undo(&mut st.doc.model).unwrap());
     assert_eq!(st.doc.model.variables, vars(&[("K", "3")]));
 }
+
+/// #158: importing a .m script fills rows and lists skipped lines.
+#[test]
+fn import_m_script_into_dialog() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("params.m");
+    std::fs::write(&p, "K = 5;\nTs = 0.1\nplot(x)\n").unwrap();
+    let mut st = sim_gui::state::AppState::new();
+    st.doc.model = Model::new("m");
+    st.doc.model.variables = vars(&[("K", "3")]);
+    st.open_variables_dialog();
+    st.import_m_into_variables_dialog(&p).unwrap();
+    let dlg = st.variables_dialog.as_mut().unwrap();
+    assert_eq!(dlg.validate(), Some(vars(&[("K", "5"), ("Ts", "0.1")])));
+    assert_eq!(
+        dlg.import_note[0],
+        "Imported 2 variables from params.m (1 lines skipped)"
+    );
+    assert_eq!(dlg.import_note[1], "  line 3: plot(x)");
+    assert!(st
+        .import_m_into_variables_dialog(&d.path().join("missing.m"))
+        .is_err());
+}

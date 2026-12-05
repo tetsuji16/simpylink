@@ -23,6 +23,17 @@ pub struct VariablesDialog {
     pub original: BTreeMap<String, String>,
     /// Row index → error (invalid name, duplicate name, evaluation error).
     pub errors: BTreeMap<usize, String>,
+    /// Report of the last "Import from .m…" (imported count and skipped lines).
+    pub import_note: Vec<String>,
+}
+
+/// What the user did in the dialog this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VariablesEvent {
+    /// OK / Cancel / Apply.
+    Button(DialogButton),
+    /// "Import from .m…": the caller asks for a file and calls [`VariablesDialog::import_m`].
+    ImportM,
 }
 
 impl VariablesDialog {
@@ -38,7 +49,34 @@ impl VariablesDialog {
                 .collect(),
             original: vars.clone(),
             errors: BTreeMap::new(),
+            import_note: vec![],
         }
+    }
+
+    /// Adds the assignments of a `.m` script (#158): an existing row with the same name
+    /// gets the new expression, other names become new rows. Skipped lines are listed
+    /// in `import_note`.
+    pub fn import_m(&mut self, file: &str, m: &sim_core::workspace::MImport) {
+        for (name, expr) in &m.assignments {
+            match self.rows.iter_mut().find(|r| r.name.trim() == name) {
+                Some(r) => r.expr = expr.clone(),
+                None => self.rows.push(VariableRow {
+                    name: name.clone(),
+                    expr: expr.clone(),
+                }),
+            }
+        }
+        self.errors.clear();
+        self.import_note = vec![format!(
+            "Imported {} variables from {file} ({} lines skipped)",
+            m.assignments.len(),
+            m.skipped.len()
+        )];
+        self.import_note.extend(
+            m.skipped
+                .iter()
+                .map(|(n, line)| format!("  line {n}: {line}")),
+        );
     }
 
     /// Appends an empty row (name "", expression "0").
@@ -186,8 +224,8 @@ pub fn format_value(v: &Value) -> String {
     }
 }
 
-/// Draws the dialog; returns the pressed button, if any.
-pub fn show(ctx: &egui::Context, d: &mut VariablesDialog) -> Option<DialogButton> {
+/// Draws the dialog; returns what the user did, if anything.
+pub fn show(ctx: &egui::Context, d: &mut VariablesDialog) -> Option<VariablesEvent> {
     let mut pressed = None;
     let preview = d.preview();
     let mut remove = None;
@@ -227,10 +265,22 @@ pub fn show(ctx: &egui::Context, d: &mut VariablesDialog) -> Option<DialogButton
                 )
                 .small(),
             );
+            if !d.import_note.is_empty() {
+                egui::ScrollArea::vertical()
+                    .max_height(100.0)
+                    .show(ui, |ui| {
+                        for l in &d.import_note {
+                            ui.label(egui::RichText::new(l).small());
+                        }
+                    });
+            }
             ui.horizontal(|ui| {
                 if ui.button("Add").clicked() {
                     changed = true;
                     d.add_row();
+                }
+                if ui.button("Import from .m…").clicked() {
+                    pressed = Some(VariablesEvent::ImportM);
                 }
                 for (t, b) in [
                     ("OK", DialogButton::Ok),
@@ -238,7 +288,7 @@ pub fn show(ctx: &egui::Context, d: &mut VariablesDialog) -> Option<DialogButton
                     ("Apply", DialogButton::Apply),
                 ] {
                     if ui.button(t).clicked() {
-                        pressed = Some(b);
+                        pressed = Some(VariablesEvent::Button(b));
                     }
                 }
             });

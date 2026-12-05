@@ -197,6 +197,117 @@ impl Workspace {
     }
 }
 
+/// Result of reading assignments from a MATLAB script.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MImport {
+    /// `(name, expr)` in order of appearance; a name assigned twice keeps the last
+    /// expression at the position of its last assignment.
+    pub assignments: Vec<(String, String)>,
+    /// `(1-based line number, trimmed line)` of lines that were not understood.
+    pub skipped: Vec<(usize, String)>,
+}
+
+const BLOCK_KEYWORDS: &[&str] = &["if", "for", "while", "switch", "try", "function", "parfor"];
+
+/// Splits `line` at `;` and `,` outside brackets and parentheses.
+fn split_statements(line: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let mut depth = 0i32;
+    let mut start = 0;
+    for (i, c) in line.char_indices() {
+        match c {
+            '[' | '(' | '{' => depth += 1,
+            ']' | ')' | '}' => depth -= 1,
+            ';' | ',' if depth <= 0 => {
+                out.push(&line[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&line[start..]);
+    out
+}
+
+/// `NAME = EXPR` with a valid variable name; the first `=` that is not part of
+/// `==`, `~=`, `<=` or `>=`.
+fn assignment(stmt: &str) -> Option<(String, String)> {
+    let b = stmt.as_bytes();
+    let pos = (0..b.len()).find(|&i| {
+        b[i] == b'='
+            && b.get(i + 1) != Some(&b'=')
+            && !(i > 0 && matches!(b[i - 1], b'=' | b'~' | b'<' | b'>'))
+    })?;
+    let name = stmt[..pos].trim();
+    let expr = stmt[pos + 1..].trim();
+    (is_valid_variable_name(name) && !expr.is_empty()).then(|| (name.to_string(), expr.to_string()))
+}
+
+/// Reads plain `NAME = EXPR` assignments from a MATLAB script (#158).
+///
+/// Only top-level assignments are taken; control flow blocks, line continuations,
+/// lines that mix quotes with comments and any other statement are reported in
+/// `skipped`. No MATLAB code is run.
+pub fn parse_m_assignments(src: &str) -> MImport {
+    let mut out = MImport::default();
+    let mut depth = 0usize;
+    for (n, raw) in src.lines().enumerate() {
+        let lineno = n + 1;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let first_word: String = trimmed
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        let is_end = trimmed == "end" || trimmed == "end;";
+        if BLOCK_KEYWORDS.contains(&first_word.as_str()) {
+            depth += 1;
+            out.skipped.push((lineno, trimmed.to_string()));
+            continue;
+        }
+        if is_end {
+            depth = depth.saturating_sub(1);
+            out.skipped.push((lineno, trimmed.to_string()));
+            continue;
+        }
+        if depth > 0 {
+            out.skipped.push((lineno, trimmed.to_string()));
+            continue;
+        }
+        let has_quote = trimmed.contains('\'');
+        if trimmed.contains("...") || (has_quote && trimmed.contains('%')) {
+            out.skipped.push((lineno, trimmed.to_string()));
+            continue;
+        }
+        let code = match trimmed.find('%') {
+            Some(i) => trimmed[..i].trim(),
+            None => trimmed,
+        };
+        if code.is_empty() {
+            continue; // comment-only line
+        }
+        let mut other = false;
+        for stmt in split_statements(code) {
+            if stmt.trim().is_empty() {
+                continue;
+            }
+            match assignment(stmt) {
+                Some((name, expr)) => {
+                    out.assignments.retain(|(k, _)| *k != name);
+                    out.assignments.push((name, expr));
+                }
+                None => other = true,
+            }
+        }
+        if other {
+            out.skipped.push((lineno, trimmed.to_string()));
+        }
+    }
+    out
+}
+
 /// True for `[A-Za-z][A-Za-z0-9_]*` segments joined by `.` (struct fields), not reserved.
 pub fn is_valid_variable_name(name: &str) -> bool {
     if RESERVED_NAMES.contains(&name) {
@@ -281,6 +392,44 @@ mod tests {
         assert_eq!(msg(&e, "b"), "depends on an invalid variable 'a'");
         // Errors come sorted by name.
         assert_eq!(e[0].name, "a");
+    }
+
+    /// #158 §H.
+    #[test]
+    fn m_script_assignments() {
+        let src = "% parameters\nKp = 2;  Ki = 0.5 % integral gain\naz.Umax = 1.5;\nif x > 0\n  y = 3;\nend\nload('data.mat')\nt_skok = 1\nA = [1, 2; 3, 4];\nKp = 4;\n";
+        let m = parse_m_assignments(src);
+        let a: Vec<(&str, &str)> = m
+            .assignments
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        assert_eq!(
+            a,
+            vec![
+                ("Ki", "0.5"),
+                ("az.Umax", "1.5"),
+                ("t_skok", "1"),
+                ("A", "[1, 2; 3, 4]"),
+                ("Kp", "4")
+            ]
+        );
+        let s: Vec<(usize, &str)> = m.skipped.iter().map(|(n, l)| (*n, l.as_str())).collect();
+        assert_eq!(
+            s,
+            vec![
+                (4, "if x > 0"),
+                (5, "y = 3;"),
+                (6, "end"),
+                (7, "load('data.mat')")
+            ]
+        );
+        let m = parse_m_assignments("a = 1 ...\n  + 2\nb = (x == 1)\nc='a' % q\n");
+        assert_eq!(
+            m.assignments,
+            vec![("b".to_string(), "(x == 1)".to_string())]
+        );
+        assert_eq!(m.skipped.len(), 3);
     }
 
     #[test]
