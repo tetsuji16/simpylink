@@ -29,7 +29,10 @@ pub fn sorted_order(
     let mut indeg: BTreeMap<BlockId, usize> = set.iter().map(|n| (*n, 0)).collect();
     let mut adj: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
     for (a, b) in &edges {
-        *indeg.get_mut(b).expect("node") += 1;
+        // `edges` only holds pairs of nodes in `set`, which all have an entry.
+        if let Some(d) = indeg.get_mut(b) {
+            *d += 1;
+        }
         adj.entry(*a).or_default().push(*b);
     }
     let mut heap: BinaryHeap<Reverse<BlockId>> = indeg
@@ -41,10 +44,11 @@ pub fn sorted_order(
     while let Some(Reverse(n)) = heap.pop() {
         order.push(n);
         for m in adj.get(&n).cloned().unwrap_or_default() {
-            let d = indeg.get_mut(&m).expect("node");
-            *d -= 1;
-            if *d == 0 {
-                heap.push(Reverse(m));
+            if let Some(d) = indeg.get_mut(&m) {
+                *d = d.saturating_sub(1);
+                if *d == 0 {
+                    heap.push(Reverse(m));
+                }
             }
         }
     }
@@ -92,17 +96,19 @@ fn find_loops(nodes: &BTreeSet<BlockId>, edges: &[(BlockId, BlockId)]) -> Vec<Ve
             let succ = adj.get(&v).cloned().unwrap_or_default();
             if i < succ.len() {
                 work.push((v, i + 1));
-                let w = succ[i];
-                if !idx.contains_key(&w) {
+                let Some(&w) = succ.get(i) else { continue };
+                if let Some(&lw) = idx.get(&w) {
+                    if on.contains(&w) {
+                        if let Some(lv) = low.get_mut(&v) {
+                            *lv = (*lv).min(lw);
+                        }
+                    }
+                } else {
                     work.push((w, 0));
-                } else if on.contains(&w) {
-                    let lw = idx[&w];
-                    let lv = low.get_mut(&v).expect("v");
-                    *lv = (*lv).min(lw);
                 }
                 continue;
             }
-            if low[&v] == idx[&v] {
+            if low.get(&v) == idx.get(&v) {
                 let mut comp = vec![];
                 while let Some(w) = stack.pop() {
                     on.remove(&w);
@@ -114,16 +120,20 @@ fn find_loops(nodes: &BTreeSet<BlockId>, edges: &[(BlockId, BlockId)]) -> Vec<Ve
                 sccs.push(comp);
             }
             if let Some(&(parent, _)) = work.last() {
-                let lv = low[&v];
-                let lp = low.get_mut(&parent).expect("p");
-                *lp = (*lp).min(lv);
+                if let Some(&lv) = low.get(&v) {
+                    if let Some(lp) = low.get_mut(&parent) {
+                        *lp = (*lp).min(lv);
+                    }
+                }
             }
         }
     }
     let mut loops = vec![];
     for comp in sccs {
         let cs: BTreeSet<BlockId> = comp.iter().copied().collect();
-        let start = *cs.iter().next().expect("non-empty");
+        let Some(&start) = cs.iter().next() else {
+            continue;
+        };
         let self_loop = edges.contains(&(start, start));
         if cs.len() < 2 && !self_loop {
             continue;
@@ -182,6 +192,15 @@ mod tests {
     }
     fn e(v: &[(u32, u32)]) -> Vec<(BlockId, BlockId)> {
         v.iter().map(|(a, c)| (BlockId(*a), BlockId(*c))).collect()
+    }
+    /// #204: edges to unknown nodes, self loops and empty input do not panic.
+    #[test]
+    fn degenerate_graphs_do_not_panic() {
+        assert_eq!(sorted_order(&[], &[]), Ok(vec![]));
+        assert_eq!(sorted_order(&b(&[1]), &e(&[(1, 9), (9, 1)])), Ok(b(&[1])));
+        assert_eq!(sorted_order(&b(&[1]), &e(&[(1, 1)])), Err(vec![b(&[1])]));
+        let r = sorted_order(&b(&[1, 2, 3]), &e(&[(1, 2), (2, 1), (2, 3), (3, 2)]));
+        assert!(r.is_err());
     }
     #[test]
     fn table() {

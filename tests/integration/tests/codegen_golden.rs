@@ -124,3 +124,21 @@ fn unconnected_input_reads_zero() {
     let src = generate(&ir, &CodegenOptions::default()).unwrap().source;
     assert!(src.contains("    sum_3 = constant_1 - 0.0\n"));
 }
+
+/// #204: an IR that refers to an undeclared signal is reported, not a panic.
+#[test]
+fn undeclared_signal_is_an_internal_error() {
+    let mut ir = sim_ir::compile(&load_fixture("step_gain_scope"))
+        .unwrap_or_else(|f| panic!("{:?}", f.diagnostics))
+        .ir;
+    ir.signals.clear();
+    let err = generate(
+        &ir,
+        &CodegenOptions {
+            generator_version: "0.1.0".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(err, CodegenError::Internal(_)), "{err:?}");
+    assert!(err.to_string().starts_with("internal error: "));
+}

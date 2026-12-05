@@ -212,7 +212,10 @@ pub fn build_connectivity(model: &Model) -> Connectivity {
             continue;
         };
         conn.counts.insert(fb.block.sid, c);
-        let local = &ctx.locals[&fb.path];
+        // `locals` was collected from the same systems `flat_blocks` walks.
+        let Some(local) = ctx.locals.get(&fb.path) else {
+            continue;
+        };
         for port in 1..=c.inputs {
             let key = PortRef {
                 block: fb.block.sid,

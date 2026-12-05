@@ -113,6 +113,8 @@ pub mod codes {
     pub const E_PORT_OUT_OF_RANGE: &str = "E_PORT_OUT_OF_RANGE";
     pub const E_INPUT_MULTIPLY_DRIVEN: &str = "E_INPUT_MULTIPLY_DRIVEN";
     pub const E_INVALID_CONFIG: &str = "E_INVALID_CONFIG";
+    /// An internal inconsistency in the compiler or code generator (a bug, not a model error).
+    pub const E_INTERNAL: &str = "E_INTERNAL";
     pub const W_UNCONNECTED_INPUT: &str = "W_UNCONNECTED_INPUT";
     pub const W_UNCONNECTED_OUTPUT: &str = "W_UNCONNECTED_OUTPUT";
     pub const W_DANGLING_LINE: &str = "W_DANGLING_LINE";

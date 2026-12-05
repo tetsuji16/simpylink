@@ -19,7 +19,10 @@ impl Ctx<'_> {
             .get(i)
             .copied()
             .flatten()
-            .map(|s| self.names[&s].to_string())
+            .and_then(|s| self.names.get(&s))
+            .map(|n| n.to_string())
+            // `generate` checked that every input signal is declared, so only an
+            // unconnected input (`None`) reaches this default.
             .unwrap_or_else(|| "0.0".into())
     }
     /// Input as y["..."] (or 0.0) in derivatives/updates.
@@ -28,7 +31,9 @@ impl Ctx<'_> {
             .get(i)
             .copied()
             .flatten()
-            .map(|s| format!("y[\"{}\"]", self.names[&s]))
+            .and_then(|s| self.names.get(&s))
+            .map(|n| format!("y[\"{n}\"]"))
+            // See `u`: declared-ness was checked up front.
             .unwrap_or_else(|| "0.0".into())
     }
 }
@@ -319,6 +324,34 @@ fn by_sid(ir: &SimIr) -> Vec<&IrBlock> {
     v
 }
 
+/// Fails with [`CodegenError::Internal`] when a block or log refers to a signal that
+/// `ir.signals` does not declare.
+fn check_signals_declared(ir: &SimIr, names: &BTreeMap<SignalId, &str>) -> R<()> {
+    let refs = ir
+        .blocks
+        .iter()
+        .flat_map(|b| {
+            b.inputs
+                .iter()
+                .flatten()
+                .chain(b.outputs.iter())
+                .map(move |s| (s, b.name.as_str()))
+        })
+        .chain(
+            ir.logs
+                .iter()
+                .filter_map(|l| l.signal.as_ref().map(|s| (s, l.name.as_str()))),
+        );
+    for (s, owner) in refs {
+        if !names.contains_key(s) {
+            return Err(CodegenError::Internal(format!(
+                "signal {s:?} used by '{owner}' is not declared"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Generates the Python file.
 pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, CodegenError> {
     let names: BTreeMap<SignalId, &str> = ir
@@ -326,6 +359,7 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         .iter()
         .map(|s| (s.id, s.var_name.as_str()))
         .collect();
+    check_signals_declared(ir, &names)?;
     let c = Ctx { names };
     let file_name = script_file_name(&ir.model_name);
     let bar = format!("# {}", "-".repeat(75));
@@ -474,7 +508,10 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         let Some(out) = b.outputs.first() else {
             continue;
         };
-        let var = c.names[out];
+        let var = *c
+            .names
+            .get(out)
+            .ok_or_else(|| CodegenError::Internal(format!("signal {out:?} is not declared")))?;
         w.line(&format!("# {} (SID {})", py_comment(&b.name), b.sid.0));
         w.line(&format!("{var} = {expr}"));
         assigned.push(var);
@@ -572,7 +609,12 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.line("return [");
         for l in &ir.logs {
             match l.signal {
-                Some(s) => w.line(&format!("    y[\"{}\"],", c.names[&s])),
+                Some(s) => {
+                    let n = c.names.get(&s).ok_or_else(|| {
+                        CodegenError::Internal(format!("signal {s:?} is not declared"))
+                    })?;
+                    w.line(&format!("    y[\"{n}\"],"));
+                }
                 None => w.line("    0.0,"),
             }
         }

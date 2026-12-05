@@ -50,6 +50,14 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         d.sort_by_key(|x| x.severity != Severity::Error);
         Err(CompileFailure { diagnostics: d })
     };
+    // Reports a lookup that the compiler's own invariants guarantee to succeed.
+    let internal = |what: String| {
+        Diagnostic::error(
+            E_INTERNAL,
+            format!("internal error: {what}"),
+            Location::default(),
+        )
+    };
     if has_errors(&diags) {
         return fail(diags);
     }
@@ -178,12 +186,17 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             }
             // code generation for vectors lands in #162
             if let Some(sig) = signals.iter().find(|s| s.width > 1) {
-                let (_, fb) = &lowered[&sig.source.block];
-                diags.push(Diagnostic::error(
-                    E_UNSUPPORTED_FEATURE,
-                    "vector signals are not supported in code generation yet",
-                    Location::block(&fb.path, sig.source.block),
-                ));
+                match lowered.get(&sig.source.block) {
+                    Some((_, fb)) => diags.push(Diagnostic::error(
+                        E_UNSUPPORTED_FEATURE,
+                        "vector signals are not supported in code generation yet",
+                        Location::block(&fb.path, sig.source.block),
+                    )),
+                    None => diags.push(internal(format!(
+                        "signal source {:?} was not lowered",
+                        sig.source.block
+                    ))),
+                }
             }
         }
         Err(errs) => {
@@ -204,21 +217,31 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         Ok(o) => o,
         Err(loops) => {
             for lp in loops {
-                let fb = lowered[&lp[0]].1;
-                diags.push(Diagnostic::error(
-                    E_ALGEBRAIC_LOOP,
-                    loop_message(&lp, &names),
-                    Location::block(&fb.path, lp[0]),
-                ));
+                match lp
+                    .first()
+                    .and_then(|s| lowered.get(s).map(|(_, fb)| (*s, fb)))
+                {
+                    Some((first, fb)) => diags.push(Diagnostic::error(
+                        E_ALGEBRAIC_LOOP,
+                        loop_message(&lp, &names),
+                        Location::block(&fb.path, first),
+                    )),
+                    None => diags.push(internal(format!(
+                        "algebraic loop {lp:?} names a block that was not lowered"
+                    ))),
+                }
             }
             return fail(diags);
         }
     };
     // sample times
-    let st_inputs: Vec<StInput> = nodes
-        .iter()
-        .map(|sid| {
-            let (l, fb) = &lowered[sid];
+    let mut st_inputs: Vec<StInput> = Vec::with_capacity(nodes.len());
+    for sid in &nodes {
+        let Some((l, fb)) = lowered.get(sid) else {
+            diags.push(internal(format!("block {sid:?} was not lowered")));
+            return fail(diags);
+        };
+        st_inputs.push({
             let n_in = conn.counts.get(sid).map(|c| c.inputs).unwrap_or(0);
             let drivers = (1..=n_in)
                 .filter_map(|p| {
@@ -237,18 +260,20 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
                 needs_discrete: l.kind.needs_discrete(),
                 drivers,
             }
-        })
-        .collect();
+        });
+    }
     let resolved = match resolve_sample_times(&st_inputs) {
         Ok(r) => r,
         Err(errs) => {
             for (sid, msg) in errs {
-                let fb = lowered[&sid].1;
-                diags.push(Diagnostic::error(
-                    E_SAMPLE_TIME,
-                    msg,
-                    Location::block(&fb.path, sid),
-                ));
+                match lowered.get(&sid) {
+                    Some((_, fb)) => diags.push(Diagnostic::error(
+                        E_SAMPLE_TIME,
+                        msg,
+                        Location::block(&fb.path, sid),
+                    )),
+                    None => diags.push(internal(format!("block {sid:?} was not lowered"))),
+                }
             }
             return fail(diags);
         }
@@ -259,11 +284,17 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     let mut disc = BTreeMap::new();
     let (mut co, mut dof) = (0usize, 0usize);
     for sid in &nodes {
-        let k = &lowered[sid].0.kind;
+        let (Some((l, _)), Some(st)) = (lowered.get(sid), resolved.get(sid)) else {
+            diags.push(internal(format!(
+                "block {sid:?} has no lowered form or sample time"
+            )));
+            return fail(diags);
+        };
+        let k = &l.kind;
         let nc = k.num_cont_states();
         // A Zero-Order Hold only keeps a state when its resolved rate is discrete.
         let nd = if matches!(k, IrBlockKind::ZeroOrderHold)
-            && !matches!(resolved[sid], SampleTime::Discrete { .. })
+            && !matches!(st, SampleTime::Discrete { .. })
         {
             0
         } else {
@@ -325,7 +356,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             else {
                 continue;
             };
-            let fb = lowered[&sid].1;
+            let Some((_, fb)) = lowered.get(&sid) else {
+                diags.push(internal(format!("block {sid:?} was not lowered")));
+                continue;
+            };
             diags.push(Diagnostic::error(
                 E_SAMPLE_TIME,
                 format!(
@@ -343,7 +377,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     // blocks in execution order
     let mut blocks = vec![];
     for sid in &order {
-        let (l, fb) = &lowered[sid];
+        let Some((l, fb)) = lowered.get(sid) else {
+            diags.push(internal(format!("block {sid:?} was not lowered")));
+            return fail(diags);
+        };
         let c = conn
             .counts
             .get(sid)
@@ -395,7 +432,11 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     let cfg = &model.config;
     let mut bps: Vec<f64> = vec![];
     for sid in &nodes {
-        if let IrBlockKind::Step { time, .. } = lowered[sid].0.kind {
+        let Some((l, _)) = lowered.get(sid) else {
+            diags.push(internal(format!("block {sid:?} was not lowered")));
+            return fail(diags);
+        };
+        if let IrBlockKind::Step { time, .. } = l.kind {
             if time.is_finite()
                 && time > cfg.start_time
                 && time <= cfg.stop_time
@@ -422,7 +463,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     };
     let mut logs = vec![];
     for sid in &nodes {
-        let b = by_sid[sid];
+        let Some(&b) = by_sid.get(sid) else {
+            diags.push(internal(format!("block {sid:?} has no IR block")));
+            return fail(diags);
+        };
         if b.kind == IrBlockKind::Scope {
             for (i, s) in b.inputs.iter().enumerate() {
                 logs.push(IrLog {
@@ -446,7 +490,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         .collect();
     outs.sort();
     for (_, sid) in outs {
-        let b = by_sid[&sid];
+        let Some(&b) = by_sid.get(&sid) else {
+            diags.push(internal(format!("outport {sid:?} has no IR block")));
+            return fail(diags);
+        };
         logs.push(IrLog {
             name: log_name_at(parent_names(&sid), &b.name, None),
             block_sid: sid,
