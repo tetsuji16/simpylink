@@ -4,6 +4,7 @@ use sim_core::ids::{BlockId, LineId};
 use sim_core::json::load_from_path;
 use sim_core::library::{fill_default_params, new_block};
 use sim_core::model::*;
+use sim_core::validate::validate_model;
 use sim_ir::*;
 
 fn fx(name: &str) -> Model {
@@ -331,12 +332,81 @@ fn fixed_step_size_is_decided_and_validated() {
 }
 
 #[test]
-fn skeleton_rejects_variables_clearly() {
-    let mut m = fx("step_gain_scope");
-    m.variables.insert("K".into(), "3".into());
+fn variables_are_evaluated() {
+    // Formerly `skeleton_rejects_variables_clearly`: variables are evaluated since #155.
+    let m = fx("gain_variable");
+    assert!(
+        !sim_core::diag::has_errors(&validate_model(&m)),
+        "{:?}",
+        validate_model(&m)
+    );
+    let c = compile(&m).unwrap_or_else(|f| panic!("{:?}", f.diagnostics));
+    let gain =
+        c.ir.blocks
+            .iter()
+            .find_map(|b| match b.kind {
+                IrBlockKind::Gain { gain } => Some(gain),
+                _ => None,
+            })
+            .expect("gain block");
+    assert_eq!(gain, 3.0);
+}
+
+#[test]
+fn missing_variable_is_an_invalid_parameter() {
+    let mut m = fx("gain_variable");
+    m.variables.clear();
+    let d = validate_model(&m);
+    assert!(
+        d.iter()
+            .any(|d| d.code == sim_core::diag::codes::E_INVALID_PARAM
+                && d.message.contains("unknown identifier 'K'")),
+        "{d:?}"
+    );
+    assert!(compile(&m).is_err());
+}
+
+#[test]
+fn cyclic_variable_reports_both_errors() {
+    let mut m = fx("gain_variable");
+    m.variables.insert("K".into(), "K+1".into());
     let e = compile(&m).unwrap_err();
-    assert!(e
-        .diagnostics
-        .iter()
-        .any(|d| d.code == sim_core::diag::codes::E_VARIABLE));
+    let codes: Vec<_> = e.diagnostics.iter().map(|d| d.code.as_str()).collect();
+    assert!(
+        codes.contains(&sim_core::diag::codes::E_VARIABLE),
+        "{codes:?}"
+    );
+    assert!(
+        codes.contains(&sim_core::diag::codes::E_INVALID_PARAM),
+        "{codes:?}"
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|c| **c == sim_core::diag::codes::E_VARIABLE)
+            .count(),
+        1,
+        "reported once"
+    );
+}
+
+#[test]
+fn sample_time_uses_variables() {
+    use sim_core::library::{parse_sample_time_value_in, SampleTimeParam};
+    let mut ws = sim_core::workspace::Workspace::new();
+    ws.insert("Ts", sim_core::expr::Value::Scalar(0.5));
+    assert_eq!(
+        parse_sample_time_value_in("Ts", &ws),
+        Ok(SampleTimeParam::Discrete {
+            period: 0.5,
+            offset: 0.0
+        })
+    );
+    assert_eq!(
+        parse_sample_time_value_in("[Ts, Ts/2]", &ws),
+        Ok(SampleTimeParam::Discrete {
+            period: 0.5,
+            offset: 0.25
+        })
+    );
 }

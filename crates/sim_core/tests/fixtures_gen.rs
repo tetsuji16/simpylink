@@ -107,6 +107,15 @@ pub fn fixtures() -> Vec<Model> {
         ],
         vec![ln(1, (1, 1), (2, 1)), ln(2, (2, 1), (3, 1))],
     ));
+    // step_gain_scope with Gain = K and model variable K = 3 (#155)
+    let mut gv = v[v.len() - 1].clone();
+    gv.name = "gain_variable".into();
+    gv.format_version = 2;
+    gv.variables.insert("K".into(), "3".into());
+    if let Some(g) = gv.root.blocks.iter_mut().find(|b| b.block_type == "Gain") {
+        g.params.insert("Gain".into(), "K".into());
+    }
+    v.push(gv);
     v.push(model(
         "gain_constant",
         1.0,

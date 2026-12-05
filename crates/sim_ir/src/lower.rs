@@ -4,7 +4,7 @@ use crate::types::{IrBlockKind, LogicOp, MathOp, RelOp, SampleTime, SqrtOp, Trig
 use sim_core::diag::{codes::*, Diagnostic, Location};
 use sim_core::expr::{parse_value_in, Matrix};
 use sim_core::library::{
-    demux_widths, parse_sample_time_value, product_ops, sum_signs, SampleTimeParam,
+    demux_widths, parse_sample_time_value_in, product_ops, sum_signs, SampleTimeParam,
 };
 use sim_core::model::Block;
 use sim_core::path::SystemPath;
@@ -20,7 +20,12 @@ pub struct Lowered {
 
 /// Parses a sample time parameter.
 pub fn parse_sample_time(src: &str) -> Result<Option<SampleTime>, String> {
-    match parse_sample_time_value(src).map_err(|_| format!("invalid sample time '{src}'"))? {
+    parse_sample_time_in(src, &Workspace::new())
+}
+
+/// Parses a sample time parameter; identifiers are looked up in `ws` (#155).
+pub fn parse_sample_time_in(src: &str, ws: &Workspace) -> Result<Option<SampleTime>, String> {
+    match parse_sample_time_value_in(src, ws).map_err(|_| format!("invalid sample time '{src}'"))? {
         SampleTimeParam::Inherited => Ok(None),
         SampleTimeParam::Continuous => Ok(Some(SampleTime::Continuous)),
         SampleTimeParam::Constant => Ok(Some(SampleTime::Constant)),
@@ -93,7 +98,7 @@ impl L<'_> {
     fn st(&self) -> Result<Option<SampleTime>, Diagnostic> {
         match self.b.params.get("SampleTime") {
             None => Ok(None),
-            Some(s) => parse_sample_time(s).map_err(|e| self.eval_err("SampleTime", e)),
+            Some(s) => parse_sample_time_in(s, self.ws).map_err(|e| self.eval_err("SampleTime", e)),
         }
     }
     fn text(&self, name: &str) -> Result<&str, Diagnostic> {

@@ -2,9 +2,10 @@
 use super::{DialogButton, DialogOutcome};
 use sim_core::edit::Command;
 use sim_core::ids::BlockId;
-use sim_core::library::{spec, validate_param, ParamKind};
+use sim_core::library::{spec, validate_param_in, ParamKind};
 use sim_core::model::Model;
 use sim_core::path::SystemPath;
+use sim_core::workspace::Workspace;
 use std::collections::BTreeMap;
 
 /// One editable field.
@@ -27,6 +28,8 @@ pub struct ParamDialogState {
     pub block_type: String,
     pub description: String,
     pub fields: Vec<ParamField>,
+    /// Model variables used to validate expressions (empty if they do not evaluate).
+    pub workspace: Workspace,
 }
 
 impl ParamDialogState {
@@ -34,6 +37,8 @@ impl ParamDialogState {
     pub fn open(model: &Model, path: &SystemPath, block: BlockId) -> Option<Self> {
         let b = model.system(path)?.block(block)?;
         let s = spec(&b.block_type)?;
+        let workspace =
+            Workspace::from_definitions(&model.variables).unwrap_or_else(|_| Workspace::new());
         let fields = s
             .params
             .iter()
@@ -49,7 +54,7 @@ impl ParamDialogState {
                     value: v.clone(),
                     original: v.clone(),
                     kind: p.kind,
-                    error: validate_param(p.kind, &v).err(),
+                    error: validate_param_in(p.kind, &v, &workspace).err(),
                 }
             })
             .collect();
@@ -60,6 +65,7 @@ impl ParamDialogState {
             block_type: b.block_type.clone(),
             description: s.description.into(),
             fields,
+            workspace,
         };
         dialog.revalidate();
         Some(dialog)
@@ -79,7 +85,7 @@ impl ParamDialogState {
     /// the drawing consistent.
     fn revalidate(&mut self) {
         for f in &mut self.fields {
-            f.error = validate_param(f.kind, &f.value).err();
+            f.error = validate_param_in(f.kind, &f.value, &self.workspace).err();
         }
         if let Some((index, message)) = self.port_count_error() {
             if let Some(f) = self.fields.get_mut(index) {

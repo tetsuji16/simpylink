@@ -1,19 +1,41 @@
 //! Structural model validation (deterministic order).
 use crate::diag::{codes::*, Diagnostic, Location};
 use crate::ids::{BlockId, LineId};
-use crate::library::{port_counts, spec, validate_param, PortCounts};
+use crate::library::{port_counts, spec, validate_param_in, PortCounts};
 use crate::model::{Block, Branch, Line, Model, PortRef, System};
 use crate::path::SystemPath;
+use crate::workspace::Workspace;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Validates the model and returns diagnostics in a deterministic order.
 pub fn validate_model(model: &Model) -> Vec<Diagnostic> {
     let mut out = vec![];
+    // Model variables (#155): errors are reported here; parameters are then checked
+    // against whatever evaluated (an empty workspace on error).
+    let ws = match Workspace::from_definitions(&model.variables) {
+        Ok(ws) => ws,
+        Err(errs) => {
+            for e in errs {
+                out.push(Diagnostic::error(
+                    E_VARIABLE,
+                    e.to_string(),
+                    Location::default(),
+                ));
+            }
+            Workspace::new()
+        }
+    };
     check_config(model, &mut out);
     let mut seen = BTreeSet::new();
     check_sids(&model.root, &SystemPath::root(), &mut seen, &mut out);
     let mut seen_lines = BTreeSet::new();
-    check_system(&model.root, &SystemPath::root(), &mut seen_lines, &mut out);
+    check_system(
+        &model.root,
+        &SystemPath::root(),
+        &ws,
+        &mut seen_lines,
+        &mut out,
+    );
     check_tags(model, &mut out);
     for loc in non_finite_geometry(model) {
         out.push(Diagnostic::error(
@@ -329,6 +351,7 @@ fn check_port_numbers(sys: &System, path: &SystemPath, out: &mut Vec<Diagnostic>
 fn check_system(
     sys: &System,
     path: &SystemPath,
+    ws: &Workspace,
     seen_lines: &mut BTreeSet<LineId>,
     out: &mut Vec<Diagnostic>,
 ) {
@@ -380,7 +403,7 @@ fn check_system(
                     loc.clone(),
                 )),
                 Some(v) => {
-                    if let Err(e) = validate_param(ps.kind, v) {
+                    if let Err(e) = validate_param_in(ps.kind, v, ws) {
                         out.push(Diagnostic::error(
                             E_INVALID_PARAM,
                             format!("parameter '{}': {e}", ps.name),
@@ -463,7 +486,7 @@ fn check_system(
     }
     for b in &sys.blocks {
         if let Some(c) = &b.system {
-            check_system(c, &path.child(b.sid), seen_lines, out);
+            check_system(c, &path.child(b.sid), ws, seen_lines, out);
         }
     }
     check_port_numbers(sys, path, out);

@@ -1,8 +1,9 @@
 //! Block library: specs, parameters, port counts and default names.
-use crate::expr::{parse_value, Value};
+use crate::expr::{parse_value, parse_value_in, Value};
 use crate::geom::{Point, Rect};
 use crate::ids::BlockId;
 use crate::model::{Block, Orientation, System};
+use crate::workspace::Workspace;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How a parameter string is validated.
@@ -954,12 +955,17 @@ pub fn port_counts(block: &Block) -> Result<PortCounts, String> {
     (s.ports)(&block.params)
 }
 
-/// Validates a parameter string.
+/// Validates a parameter string (no model variables).
 pub fn validate_param(kind: ParamKind, value: &str) -> Result<(), String> {
+    validate_param_in(kind, value, &Workspace::new())
+}
+
+/// Validates a parameter string; identifiers are looked up in `ws` (#155).
+pub fn validate_param_in(kind: ParamKind, value: &str, ws: &Workspace) -> Result<(), String> {
     match kind {
         ParamKind::Text => Ok(()),
         ParamKind::Expr { shape } => {
-            let v = parse_value(value).map_err(|e| e.to_string())?;
+            let v = parse_value_in(value, ws).map_err(|e| e.to_string())?;
             match shape {
                 Shape::Scalar if v.as_scalar().is_none() => Err("expected a scalar".into()),
                 Shape::Vector if v.as_vector().map(|x| x.is_empty()).unwrap_or(true) => {
@@ -968,7 +974,7 @@ pub fn validate_param(kind: ParamKind, value: &str) -> Result<(), String> {
                 _ => Ok(()),
             }
         }
-        ParamKind::SampleTime => parse_sample_time_value(value).map(|_| ()),
+        ParamKind::SampleTime => parse_sample_time_value_in(value, ws).map(|_| ()),
         ParamKind::SumSigns => sum_signs(value).map(|_| ()),
         ParamKind::ProductOps => product_ops(value).map(|_| ()),
         ParamKind::Enum(list) => {
@@ -994,10 +1000,15 @@ pub enum SampleTimeParam {
     Discrete { period: f64, offset: f64 },
 }
 
-/// Parses "-1", "0", "inf", "Ts" or "[Ts, offset]".
+/// Parses "-1", "0", "inf", "Ts" or "[Ts, offset]" (no model variables).
 pub fn parse_sample_time_value(src: &str) -> Result<SampleTimeParam, String> {
+    parse_sample_time_value_in(src, &Workspace::new())
+}
+
+/// Parses a sample time; identifiers such as `Ts` are looked up in `ws` (#155).
+pub fn parse_sample_time_value_in(src: &str, ws: &Workspace) -> Result<SampleTimeParam, String> {
     let bad = || "invalid sample time: use -1, 0, inf, Ts or [Ts, offset]".to_string();
-    let v = parse_value(src).map_err(|_| bad())?;
+    let v = parse_value_in(src, ws).map_err(|_| bad())?;
     if let Some(x) = v.as_scalar() {
         if x == -1.0 {
             return Ok(SampleTimeParam::Inherited);

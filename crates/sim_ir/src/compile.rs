@@ -62,19 +62,9 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         return fail(diags);
     }
     // model variables (#94)
-    let ws = match Workspace::from_definitions(&model.variables) {
-        Ok(ws) => ws,
-        Err(errs) => {
-            for e in errs {
-                diags.push(Diagnostic::error(
-                    E_VARIABLE,
-                    e.to_string(),
-                    Location::default(),
-                ));
-            }
-            Workspace::new()
-        }
-    };
+    // `validate_model` above already reported variable errors (E_VARIABLE); continue
+    // with an empty workspace so parameters that use them fail to evaluate.
+    let ws = Workspace::from_definitions(&model.variables).unwrap_or_else(|_| Workspace::new());
     let flat = flat_blocks(model);
     // lower
     let mut lowered = BTreeMap::new();

@@ -576,6 +576,13 @@ impl AppState {
         self.run_log.drain(..excess);
     }
 
+    /// Model variables of the document, evaluated; empty when they do not evaluate
+    /// (the errors are shown by model validation).
+    pub fn workspace(&self) -> sim_core::workspace::Workspace {
+        sim_core::workspace::Workspace::from_definitions(&self.doc.model.variables)
+            .unwrap_or_else(|_| sim_core::workspace::Workspace::new())
+    }
+
     /// Replaces the simulation results and drops everything derived from them.
     pub fn set_results(&mut self, results: Option<SimResults>) {
         self.results = results;
