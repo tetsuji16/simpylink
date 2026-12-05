@@ -6,6 +6,27 @@ An open-source block-diagram simulator that aims to follow Simulink R2026b editi
 
 > **Status: v0.2 — core implemented, polishing in progress.** The model, IR, Python code generation/runner, canvas editing and the GUI shell work end to end (see PR [#105](https://github.com/tetsuji16/simpylink/pull/105)). Remaining work is tracked issue by issue. Compatibility with Simulink R2026b has **not** been verified yet.
 
+## ダウンロード（Download）
+
+ビルド済みのバイナリは [GitHub Releases](https://github.com/tetsuji16/simpylink/releases) にあります。Rust は不要です。
+
+| OS | ファイル |
+|---|---|
+| Linux x86_64 | `simpylink-vX.Y.Z-x86_64-linux.tar.gz` |
+| Windows x86_64 | `simpylink-vX.Y.Z-x86_64-windows.zip` |
+| macOS Apple Silicon | `simpylink-vX.Y.Z-aarch64-macos.tar.gz` |
+| macOS Intel | `simpylink-vX.Y.Z-x86_64-macos.tar.gz` |
+
+Python は同梱していません。Python 3.10 以上と NumPy・SciPy を入れてから使います。
+
+```bash
+python -m pip install numpy scipy
+./simpylink check-python      # Python 環境の確認
+./simpylink                   # GUI
+```
+
+`SHA256SUMS` でファイルを検証できます。macOS ではアプリが署名されていないため、初回は Finder の右クリック →「開く」が必要な場合があります（未検証）。
+
 ## Quick start
 
 ```bash
