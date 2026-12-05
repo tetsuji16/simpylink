@@ -197,6 +197,30 @@ pub fn fixtures() -> Vec<Model> {
             ln(3, (3, 1), (4, 1)),
         ],
     ));
+    // Constant + Sine -> Mux -> Gain [10 100] -> Demux -> Scope(2) (#163)
+    v.push(model(
+        "mux_demux",
+        1.0,
+        0.5,
+        1e-6,
+        1e-9,
+        vec![
+            c(1, "Constant", "1", 30.0),
+            blk(2, "Sin", "Sine Wave", 50.0, 90.0, &[]),
+            blk(3, "Mux", "Mux", 130.0, 50.0, &[("Inputs", "2")]),
+            blk(4, "Gain", "Gain", 190.0, 50.0, &[("Gain", "[10 100]")]),
+            blk(5, "Demux", "Demux", 250.0, 50.0, &[("Outputs", "2")]),
+            blk(6, "Scope", "Scope", 320.0, 49.0, &[("NumInputPorts", "2")]),
+        ],
+        vec![
+            ln(1, (1, 1), (3, 1)),
+            ln(2, (2, 1), (3, 2)),
+            ln(3, (3, 1), (4, 1)),
+            ln(4, (4, 1), (5, 1)),
+            ln(5, (5, 1), (6, 1)),
+            ln(6, (5, 2), (6, 2)),
+        ],
+    ));
     v.push(model(
         "first_order_lag",
         1.0,

@@ -96,6 +96,11 @@ M1 と M2 は並列に進められます。
 
 互換性は **操作 / 数値 / SLX** を別々に評価し、「確認済み / 部分 / 未対応 / 未検証」の4段階で書きます。Simulink R2026b 実機で確認していないものを「互換」とは書きません。現時点ではすべて **未検証** です。
 
+| 機能 | 操作 | 数値 | SLX | 備考 |
+|---|---|---|---|---|
+| ベクトル信号（[#162](https://github.com/tetsuji16/simpylink/issues/162)） | 部分 | 部分（R2026b 未検証） | 部分 | 要素ごとの Gain/Sum/Product/Bias/Abs/Saturation/Switch と Integrator/Unit Delay/Discrete-Time Integrator のみ |
+| Mux / Demux（[#163](https://github.com/tetsuji16/simpylink/issues/163)） | 部分 | 部分（R2026b 未検証） | 部分 | バス（Bus Creator / Bus Selector）は未対応 |
+
 ## 開発の進め方
 
 - 実装は GitHub Issue 単位。ラベル `status:ready` の Issue だけが着手可能です。各 Issue に、変更ファイル・API・実装手順・テスト入力と期待値・テスト失敗時の修正手順が書かれています。

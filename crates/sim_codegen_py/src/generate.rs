@@ -212,6 +212,43 @@ fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
     })
 }
 
+/// Mux output (#163): the inputs joined into one array, a scalar when it has one element.
+fn mux_expr(c: &Ctx, b: &IrBlock, widths: &[usize]) -> String {
+    if b.width <= 1 && widths.len() <= 1 {
+        return c.u(b, 0);
+    }
+    let parts: Vec<String> = widths
+        .iter()
+        .enumerate()
+        .map(|(i, w)| match b.inputs.get(i).copied().flatten() {
+            Some(_) => format!("np.atleast_1d({})", c.u(b, i)),
+            None => format!("np.zeros({w})"),
+        })
+        .collect();
+    format!("np.concatenate([{}])", parts.join(", "))
+}
+
+/// Demux outputs (#163): one expression per output, slicing input 1.
+fn demux_exprs(c: &Ctx, b: &IrBlock, widths: &[usize]) -> Vec<String> {
+    let u = c.u(b, 0);
+    if c.in_w(b, 0) <= 1 {
+        return widths.iter().map(|_| u.clone()).collect();
+    }
+    let mut start = 0;
+    widths
+        .iter()
+        .map(|w| {
+            let e = if *w <= 1 {
+                format!("float({u}[{start}])")
+            } else {
+                format!("{u}[{start}:{}].copy()", start + w)
+            };
+            start += w;
+            e
+        })
+        .collect()
+}
+
 fn period(b: &IrBlock) -> R<String> {
     match b.sample_time {
         sim_ir::SampleTime::Discrete { period, .. } => py_float(period),
@@ -221,6 +258,9 @@ fn period(b: &IrBlock) -> R<String> {
 
 /// Builds a block's Python output expression, or none for blocks without outputs.
 fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
+    if let IrBlockKind::Mux { widths } = &b.kind {
+        return Ok(Some(mux_expr(c, b, widths)));
+    }
     if c.is_vector(b) {
         if let Some(e) = vector_expr(c, b)? {
             return Ok(Some(e));
@@ -399,7 +439,8 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         IrBlockKind::Scope | IrBlockKind::Terminator | IrBlockKind::Outport { .. } => {
             return Ok(None)
         }
-        // Vector constants and gains are handled by `vector_expr`; Mux/Demux land in #163.
+        // Vector constants and gains are handled by `vector_expr`, Mux by `mux_expr`
+        // and Demux by `demux_exprs`.
         IrBlockKind::ConstantVector { .. }
         | IrBlockKind::GainVector { .. }
         | IrBlockKind::Mux { .. }
@@ -631,6 +672,17 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     }
     let mut assigned = vec![];
     for b in &ir.blocks {
+        if let IrBlockKind::Demux { widths } = &b.kind {
+            w.line(&format!("# {} (SID {})", py_comment(&b.name), b.sid.0));
+            for (out, expr) in b.outputs.iter().zip(demux_exprs(&c, b, widths)) {
+                let var = *c.names.get(out).ok_or_else(|| {
+                    CodegenError::Internal(format!("signal {out:?} is not declared"))
+                })?;
+                w.line(&format!("{var} = {expr}"));
+                assigned.push(var);
+            }
+            continue;
+        }
         let Some(expr) = output_expr(&c, b)? else {
             continue;
         };
