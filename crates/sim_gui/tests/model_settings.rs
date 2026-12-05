@@ -111,3 +111,26 @@ fn app_state_ok_can_be_undone() {
     st.undo();
     assert_eq!(st.doc.model.config, before);
 }
+
+/// #160: the fixed-step size field.
+#[test]
+fn fixed_step_field() {
+    use sim_core::model::SolverKind;
+    let mut d = SettingsDialogState::open(&SimConfig::default());
+    assert_eq!(d.fixed_step, "");
+    d.solver = SolverKind::Ode4;
+    d.fixed_step = "0.05".into();
+    let cfg = d.validate().expect("valid");
+    assert_eq!((cfg.solver, cfg.fixed_step), (SolverKind::Ode4, Some(0.05)));
+    d.fixed_step = "abc".into();
+    assert!(d.validate().is_none());
+    assert_eq!(
+        d.errors.get("fixed_step").map(String::as_str),
+        Some("fixed step must be a positive number or empty (auto)")
+    );
+    d.fixed_step = String::new();
+    assert_eq!(d.validate().unwrap().fixed_step, None);
+    d.fixed_step = "0.05".into();
+    d.solver = SolverKind::Ode45;
+    assert_eq!(d.validate().unwrap().fixed_step, None);
+}

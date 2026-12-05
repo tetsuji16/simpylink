@@ -411,6 +411,58 @@ fn patch_orientations(
     Ok(())
 }
 
+/// Sets the text of the first `<P Name="{name}">` below `e`; true if one was found.
+fn set_first_p(e: &mut XmlElement, name: &str, value: &str) -> bool {
+    for node in &mut e.children {
+        if let XmlNode::Element(c) = node {
+            if c.name == "P" && c.attr("Name").as_deref() == Some(name) {
+                c.set_text(value);
+                return true;
+            }
+            if set_first_p(c, name, value) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Differential export (#160): when the solver or fixed step changed since import,
+/// updates `SolverName` / `FixedStep` in the XML config set (`configSet0.xml`) or the
+/// model element of `blockdiagram.xml`. Unchanged settings leave the parts untouched.
+fn patch_solver_settings(
+    pkg: &mut OpcPackage,
+    model: &Model,
+    preserved: &PreservedData,
+) -> Result<(), SlxError> {
+    let (old, new) = (&preserved.baseline.config, &model.config);
+    if old.solver == new.solver && old.fixed_step == new.fixed_step {
+        return Ok(());
+    }
+    let step = new
+        .fixed_step
+        .map(|h| format!("{h}"))
+        .unwrap_or_else(|| "auto".into());
+    for part in ["simulink/configSet0.xml", BD] {
+        let Some(data) = pkg.part(part).map(|p| p.data.clone()) else {
+            continue;
+        };
+        let mut doc = parse_xml(part, &data)?;
+        let Some(root) = doc.root_mut() else {
+            continue;
+        };
+        let mut changed = set_first_p(root, "SolverName", new.solver.simulink_name());
+        if new.solver.is_fixed_step() {
+            changed |= set_first_p(root, "FixedStep", &step);
+        }
+        if changed {
+            pkg.set_part(part, write_xml(&doc));
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 /// Splits a Simulink number list.
 ///
 /// Returns the values that could be read and, if any element was not a number, the
@@ -1077,11 +1129,6 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
             }
         }
     }
-    if let Some(v) = settings.get("FixedStep").filter(|v| *v != "auto") {
-        r.report.warnings.push(format!(
-            "fixed solver step '{v}' is not supported; using auto (RK45)"
-        ));
-    }
     match settings
         .get("SolverName")
         .or_else(|| settings.get("Solver"))
@@ -1093,11 +1140,46 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
         Some("ode45") => model.config.solver = SolverKind::Ode45,
         Some("ode23") => model.config.solver = SolverKind::Ode23,
         Some("ode15s") => model.config.solver = SolverKind::Ode15s,
+        // Fixed-step solvers (#160).
+        Some("FixedStepDiscrete") => model.config.solver = SolverKind::FixedDiscrete,
+        Some("ode1") => model.config.solver = SolverKind::Ode1,
+        Some("ode2") => model.config.solver = SolverKind::Ode2,
+        Some("ode3") => model.config.solver = SolverKind::Ode3,
+        Some("ode4") => model.config.solver = SolverKind::Ode4,
+        Some("ode5") => model.config.solver = SolverKind::Ode5,
+        Some("FixedStepAuto") => {
+            model.config.solver = SolverKind::Ode3;
+            r.report.info.push("FixedStepAuto mapped to ode3".into());
+        }
+        Some(s @ ("ode8" | "ode14x")) => {
+            model.config.solver = SolverKind::Ode5;
+            r.report
+                .warnings
+                .push(format!("solver '{s}' is not supported; using ode5"));
+        }
         Some(s) if !s.is_empty() && s != "VariableStepAuto" => r
             .report
             .warnings
             .push(format!("solver '{s}' is not supported; using auto (RK45)")),
         _ => {}
+    }
+    if model.config.solver.is_fixed_step() {
+        if let Some(raw) = value("FixedStep") {
+            let raw = raw.trim();
+            if raw != "auto" {
+                match raw.parse::<f64>() {
+                    Ok(v) if v.is_finite() && v > 0.0 => model.config.fixed_step = Some(v),
+                    _ => r
+                        .report
+                        .warnings
+                        .push(format!("FixedStep '{raw}' is not a number; using auto")),
+                }
+            }
+        }
+    } else if let Some(v) = value("FixedStep").filter(|v| v.trim() != "auto") {
+        r.report.info.push(format!(
+            "FixedStep '{v}' is ignored by the variable-step solver"
+        ));
     }
     model.config.output_step =
         ((model.config.stop_time - model.config.start_time) / 500.0).max(1e-6);
@@ -1246,6 +1328,31 @@ fn import_callback_scripts(pkg: &OpcPackage, dir: &Path, imp: &mut SlxImport) {
             "imported {n} variables from {file} ({} lines skipped)",
             m.skipped.len()
         ));
+    }
+    // A FixedStep written as a variable (`Ts`) can be evaluated now (#160 §J).
+    if imp.model.config.solver.is_fixed_step() && imp.model.config.fixed_step.is_none() {
+        let mut ignored = vec![];
+        let settings = solver_settings(pkg, &mut ignored);
+        let raw = settings
+            .get("FixedStep")
+            .cloned()
+            .or_else(|| config_values(pkg, &mut ignored).get("FixedStep").cloned());
+        if let Some(raw) = raw.filter(|r| r.trim() != "auto") {
+            let ws = sim_core::workspace::Workspace::from_definitions(&imp.model.variables)
+                .unwrap_or_else(|_| sim_core::workspace::Workspace::new());
+            if let Some(h) = sim_core::expr::parse_value_in(&raw, &ws)
+                .ok()
+                .and_then(|v| v.as_scalar())
+                .filter(|h| h.is_finite() && *h > 0.0)
+            {
+                imp.model.config.fixed_step = Some(h);
+                let stale = format!("FixedStep '{}' is not a number; using auto", raw.trim());
+                imp.report.warnings.retain(|w| *w != stale);
+                imp.report
+                    .info
+                    .push(format!("FixedStep '{}' evaluated to {h}", raw.trim()));
+            }
+        }
     }
     if pkg.part("simulink/modelWorkspace.mxarray").is_some() {
         imp.report
@@ -1421,6 +1528,7 @@ pub fn write_slx_bytes(
     if let Some(preserved) = preserved {
         let mut package = crate::patch::patch_package(model, preserved)?;
         patch_orientations(&mut package, model, preserved)?;
+        patch_solver_settings(&mut package, model, preserved)?;
         return write_package(&package);
     }
     let split = preserved.map(|p| p.split_systems).unwrap_or(false);
@@ -1466,6 +1574,14 @@ pub fn write_slx_bytes(
         m.push(p_el("AbsTol", &format!("{}", c.abs_tol)));
         let solver = c.solver.simulink_name();
         m.push(p_el("Solver", solver));
+        m.push(p_el("SolverName", solver));
+        if c.solver.is_fixed_step() {
+            let step = c
+                .fixed_step
+                .map(|h| format!("{h}"))
+                .unwrap_or_else(|| "auto".into());
+            m.push(p_el("FixedStep", &step));
+        }
         m.push(root_sys);
         info.push(m);
         pkg.set_part(BD, doc(info));

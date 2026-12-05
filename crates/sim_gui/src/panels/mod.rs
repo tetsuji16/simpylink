@@ -375,15 +375,22 @@ pub fn settings_dialog(ctx: &egui::Context, st: &mut AppState) {
                 egui::ComboBox::from_id_salt("solver")
                     .selected_text(solver_name(d.solver))
                     .show_ui(ui, |ui| {
-                        for s in [
-                            SolverKind::Auto,
-                            SolverKind::Ode45,
-                            SolverKind::Ode23,
-                            SolverKind::Ode15s,
-                        ] {
+                        for s in SolverKind::ALL {
                             ui.selectable_value(&mut d.solver, s, solver_name(s));
                         }
                     });
+                ui.end_row();
+                // Fixed-step size: only meaningful for fixed-step solvers (#160).
+                ui.label("Fixed-step size");
+                ui.vertical(|ui| {
+                    ui.add_enabled(
+                        d.solver.is_fixed_step(),
+                        egui::TextEdit::singleline(&mut d.fixed_step).hint_text("auto"),
+                    );
+                    if let Some(e) = d.errors.get("fixed_step") {
+                        ui.label(RichText::new(e).color(ERR));
+                    }
+                });
                 ui.end_row();
             });
             ui.label(

@@ -974,3 +974,133 @@ fn callback_script_names() {
     assert_eq!(sim_slx::map::callback_script("disp('hi')"), None);
     assert_eq!(sim_slx::map::callback_script("a = 1;"), None);
 }
+
+// ---- #160: fixed-step solver settings
+
+fn solver_slx(json: bool, solver: &str, step: &str) -> Vec<u8> {
+    let root: &[u8] = br#"<System><Block BlockType="Constant" Name="C" SID="1"/></System>"#;
+    if json {
+        let cfg = format!(
+            r#"{{"_properties":{{"Components":{{"_elements":[{{"_object_class":"Simulink.SolverCC","_properties":{{"SolverName":"{solver}","FixedStep":"{step}"}}}}]}}}}}}"#
+        );
+        make_zip(&[
+            ("[Content_Types].xml", CT),
+            ("simulink/systems/system_root.xml", root),
+            ("simulink/configSet0.json", cfg.as_bytes()),
+        ])
+    } else {
+        let cfg = format!(
+            r#"<ConfigSet><Object ClassName="Simulink.SolverCC"><P Name="SolverName">{solver}</P><P Name="FixedStep">{step}</P></Object></ConfigSet>"#
+        );
+        make_zip(&[
+            ("[Content_Types].xml", CT),
+            ("simulink/systems/system_root.xml", root),
+            ("simulink/configSet0.xml", cfg.as_bytes()),
+        ])
+    }
+}
+
+#[test]
+fn fixed_step_solver_settings_are_imported() {
+    use sim_core::model::SolverKind;
+    for json in [false, true] {
+        let imp = read_slx_bytes(&solver_slx(json, "ode4", "0.01"), "m").unwrap();
+        assert_eq!(
+            (imp.model.config.solver, imp.model.config.fixed_step),
+            (SolverKind::Ode4, Some(0.01)),
+            "json {json}"
+        );
+        assert!(imp.report.warnings.is_empty(), "{:?}", imp.report.warnings);
+
+        let imp = read_slx_bytes(&solver_slx(json, "FixedStepAuto", "auto"), "m").unwrap();
+        assert_eq!(
+            (imp.model.config.solver, imp.model.config.fixed_step),
+            (SolverKind::Ode3, None)
+        );
+        assert_eq!(
+            imp.report
+                .info
+                .iter()
+                .filter(|i| *i == "FixedStepAuto mapped to ode3")
+                .count(),
+            1
+        );
+
+        let imp = read_slx_bytes(&solver_slx(json, "ode8", "1e-3"), "m").unwrap();
+        assert_eq!(
+            (imp.model.config.solver, imp.model.config.fixed_step),
+            (SolverKind::Ode5, Some(0.001))
+        );
+        assert_eq!(
+            imp.report.warnings,
+            vec!["solver 'ode8' is not supported; using ode5".to_string()]
+        );
+
+        let imp = read_slx_bytes(&solver_slx(json, "ode1", "Ts"), "m").unwrap();
+        assert_eq!(imp.model.config.fixed_step, None);
+        assert!(imp
+            .report
+            .warnings
+            .contains(&"FixedStep 'Ts' is not a number; using auto".to_string()));
+    }
+}
+
+#[test]
+fn fixed_step_variable_is_evaluated_after_script_import() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    let root: &[u8] = br#"<System><Block BlockType="Constant" Name="C" SID="1"/></System>"#;
+    let cfg = br#"<ConfigSet><Object ClassName="Simulink.SolverCC"><P Name="SolverName">ode1</P><P Name="FixedStep">Ts</P></Object></ConfigSet>"#;
+    let bd = br#"<ModelInformation><Model Name="m"><P Name="PreLoadFcn">setup</P></Model></ModelInformation>"#;
+    std::fs::write(
+        &p,
+        make_zip(&[
+            ("[Content_Types].xml", CT),
+            ("simulink/blockdiagram.xml", bd),
+            ("simulink/systems/system_root.xml", root),
+            ("simulink/configSet0.xml", cfg),
+        ]),
+    )
+    .unwrap();
+    std::fs::write(d.path().join("setup.m"), "Ts = 0.02;").unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert_eq!(imp.model.config.fixed_step, Some(0.02));
+    assert!(imp.report.warnings.is_empty(), "{:?}", imp.report.warnings);
+}
+
+#[test]
+fn changed_solver_settings_are_written_back() {
+    use sim_core::model::SolverKind;
+    let imp = read_slx_bytes(&solver_slx(false, "ode4", "0.01"), "m").unwrap();
+    // Unchanged: the config part is byte-identical.
+    let out = write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap();
+    let before = imp
+        .preserved
+        .package
+        .part("simulink/configSet0.xml")
+        .unwrap();
+    assert_eq!(
+        read_package(&out)
+            .unwrap()
+            .part("simulink/configSet0.xml")
+            .unwrap()
+            .data,
+        before.data
+    );
+    let mut m = imp.model.clone();
+    m.config.solver = SolverKind::Ode2;
+    m.config.fixed_step = Some(0.5);
+    let out = write_slx_bytes(&m, Some(&imp.preserved)).unwrap();
+    let back = read_slx_bytes(&out, "m").unwrap();
+    assert_eq!(
+        (back.model.config.solver, back.model.config.fixed_step),
+        (SolverKind::Ode2, Some(0.5))
+    );
+    // New file without a preserved package.
+    let out = write_slx_bytes(&m, None).unwrap();
+    let back = read_slx_bytes(&out, "m").unwrap();
+    assert_eq!(
+        (back.model.config.solver, back.model.config.fixed_step),
+        (SolverKind::Ode2, Some(0.5))
+    );
+}
