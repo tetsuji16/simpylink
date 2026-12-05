@@ -54,6 +54,8 @@ pub enum StripAction {
     SaveAs,
     LibraryBrowser,
     ModelSettings,
+    /// MODELING tab: open the Model Variables dialog (#157).
+    ModelVariables,
     Run,
     Stop,
     SetStopTime(String),
@@ -569,6 +571,14 @@ impl Toolstrip {
                         true,
                         "Model Settings (Ctrl+E)",
                         StripAction::ModelSettings,
+                    ));
+                    b.big(btn(
+                        "variables",
+                        UiIcon::ModelSettings,
+                        "Model\nVariables",
+                        true,
+                        "Model Variables",
+                        StripAction::ModelVariables,
                     ));
                 });
                 b.section("COMPONENT", |b| {

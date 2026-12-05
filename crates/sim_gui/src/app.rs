@@ -185,6 +185,7 @@ impl SimpylinkApp {
                 self.state.settings_dialog =
                     Some(SettingsDialogState::open(&self.state.doc.model.config));
             }
+            StripAction::ModelVariables => self.state.open_variables_dialog(),
             StripAction::Run => self.state.start_run(),
             StripAction::Stop => self.state.stop_run(),
             StripAction::SetStopTime(text) => {
@@ -726,6 +727,11 @@ impl eframe::App for SimpylinkApp {
 
         panels::param_dialog(&ctx, &mut self.state);
         panels::settings_dialog(&ctx, &mut self.state);
+        if let Some(d) = self.state.variables_dialog.as_mut() {
+            if let Some(b) = crate::dialogs::variables::show(&ctx, d) {
+                self.state.variables_dialog_press(b);
+            }
+        }
         panels::quick_insert(&ctx, &mut self.state, self.canvas_origin);
         panels::message_windows(&ctx, &mut self.state);
         if let Some(pending) = panels::confirm_dialog(&ctx, &mut self.state) {

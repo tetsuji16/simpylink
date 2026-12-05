@@ -604,3 +604,39 @@ fn j7_j8_empty_history() {
     assert_eq!(h.undo(&mut m), Ok(false));
     assert_eq!(h.redo(&mut m), Ok(false));
 }
+
+/// #157: SetVariables replaces the map; undo/redo round-trip.
+#[test]
+fn set_variables_round_trip() {
+    use std::collections::BTreeMap;
+    let mut m = sim_core::model::Model::new("v");
+    let mut h = sim_core::edit::History::new(10);
+    let vars = BTreeMap::from([("K".to_string(), "3".to_string())]);
+    let inv = sim_core::edit::apply(
+        &mut m,
+        sim_core::edit::Command::SetVariables {
+            variables: vars.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(m.variables, vars);
+    assert_eq!(
+        inv,
+        sim_core::edit::Command::SetVariables {
+            variables: BTreeMap::new()
+        }
+    );
+    assert_eq!(sim_core::edit::command_label(&inv), "Edit Variables");
+    let mut m = sim_core::model::Model::new("v");
+    h.execute(
+        &mut m,
+        sim_core::edit::Command::SetVariables {
+            variables: vars.clone(),
+        },
+    )
+    .unwrap();
+    h.undo(&mut m).unwrap();
+    assert!(m.variables.is_empty());
+    h.redo(&mut m).unwrap();
+    assert_eq!(m.variables, vars);
+}

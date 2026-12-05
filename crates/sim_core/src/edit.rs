@@ -4,7 +4,7 @@ use crate::ids::{BlockId, LineId};
 use crate::library::port_counts;
 use crate::model::{Block, Branch, Line, Model, Orientation, PortRef, SimConfig, System};
 use crate::path::SystemPath;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A model edit. `apply` returns its inverse.
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +65,10 @@ pub enum Command {
     SetConfig {
         config: SimConfig,
     },
+    /// Replaces all model variables; the inverse holds the previous map (#157).
+    SetVariables {
+        variables: BTreeMap<String, String>,
+    },
     Batch {
         label: String,
         commands: Vec<Command>,
@@ -111,6 +115,7 @@ pub fn command_label(cmd: &Command) -> String {
         Command::RemoveLine { .. } => "Delete Line",
         Command::ReplaceLine { .. } => "Edit Line",
         Command::SetConfig { .. } => "Edit Configuration",
+        Command::SetVariables { .. } => "Edit Variables",
         Command::Batch { label, .. } => return label.clone(),
     }
     .to_string()
@@ -572,6 +577,10 @@ pub fn apply(model: &mut Model, cmd: Command) -> Result<Command, EditError> {
         Command::SetConfig { config } => {
             let old = std::mem::replace(&mut model.config, config);
             Ok(Command::SetConfig { config: old })
+        }
+        Command::SetVariables { variables } => {
+            let old = std::mem::replace(&mut model.variables, variables);
+            Ok(Command::SetVariables { variables: old })
         }
         Command::Batch { label, commands } => {
             let mut done = vec![];

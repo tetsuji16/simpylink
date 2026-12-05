@@ -80,6 +80,8 @@ pub struct AppState {
     pub pending_system_copy: Option<String>,
     pub param_dialog: Option<ParamDialogState>,
     pub settings_dialog: Option<SettingsDialogState>,
+    /// Model Variables dialog, when open (#157).
+    pub variables_dialog: Option<crate::dialogs::variables::VariablesDialog>,
     pub quick_insert: Option<QuickInsertState>,
     pub confirm: Option<PendingAction>,
     pub sim: SimSession,
@@ -141,6 +143,7 @@ impl AppState {
             pending_system_copy: None,
             param_dialog: None,
             settings_dialog: None,
+            variables_dialog: None,
             quick_insert: None,
             confirm: None,
             sim: SimSession::new(),
@@ -307,6 +310,31 @@ impl AppState {
             DialogOutcome::Close => self.param_dialog = None,
             DialogOutcome::CloseAndExecute(c) => {
                 self.param_dialog = None;
+                self.execute(c);
+            }
+            DialogOutcome::Execute(c) => {
+                self.execute(c);
+            }
+        }
+    }
+
+    /// Opens the Model Variables dialog with the document's variables.
+    pub fn open_variables_dialog(&mut self) {
+        self.variables_dialog = Some(crate::dialogs::variables::VariablesDialog::new(
+            &self.doc.model.variables,
+        ));
+    }
+
+    /// Model Variables dialog button pressed.
+    pub fn variables_dialog_press(&mut self, b: DialogButton) {
+        let Some(d) = self.variables_dialog.as_mut() else {
+            return;
+        };
+        match d.press(b) {
+            DialogOutcome::KeepOpen => {}
+            DialogOutcome::Close => self.variables_dialog = None,
+            DialogOutcome::CloseAndExecute(c) => {
+                self.variables_dialog = None;
                 self.execute(c);
             }
             DialogOutcome::Execute(c) => {

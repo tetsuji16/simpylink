@@ -2,6 +2,7 @@
 pub mod block_params;
 pub mod model_settings;
 pub mod quick_insert;
+pub mod variables;
 
 /// Dialog buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
