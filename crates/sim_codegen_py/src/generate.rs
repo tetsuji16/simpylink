@@ -131,6 +131,22 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
             items.push(("FREQUENCY", py_float(*frequency)?));
             items.push(("PHASE", py_float(*phase)?));
         }
+        IrBlockKind::Pulse {
+            amplitude,
+            period,
+            width_frac,
+            delay,
+        } => {
+            items.push(("AMPLITUDE", py_float(*amplitude)?));
+            items.push(("PERIOD", py_float(*period)?));
+            items.push(("WIDTH", py_float(*width_frac)?));
+            items.push(("DELAY", py_float(*delay)?));
+        }
+        IrBlockKind::Ramp { slope, start, x0 } => {
+            items.push(("SLOPE", py_float(*slope)?));
+            items.push(("START", py_float(*start)?));
+            items.push(("X0", py_float(*x0)?));
+        }
         _ => {}
     }
     if items.is_empty() {
@@ -484,6 +500,13 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
             format!("{vb}_AMPLITUDE * math.sin({vb}_FREQUENCY * t + {vb}_PHASE) + {vb}_BIAS")
         }
         IrBlockKind::Clock => "t".into(),
+        // Piecewise in time: evaluated at the interval start like Step (#171).
+        IrBlockKind::Pulse { .. } => format!(
+            "{vb}_AMPLITUDE if _pulse_high(t_seg, {vb}_DELAY, {vb}_PERIOD, {vb}_WIDTH) else 0.0"
+        ),
+        IrBlockKind::Ramp { .. } => {
+            format!("{vb}_X0 + {vb}_SLOPE * (t - {vb}_START) if t >= {vb}_START else {vb}_X0")
+        }
         IrBlockKind::ZeroOrderHold => match b.sample_time {
             // The runtime samples d before integrating the interval. Only major
             // outputs may pass the input through; solver stages use that hold,
@@ -717,6 +740,25 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.line("\"\"\"True if t is a sample hit of the rate (period, offset).\"\"\"");
         w.line("k = round((t - offset) / period)");
         w.line("return k >= 0 and abs(t - (offset + k * period)) <= _time_tolerance()");
+        w.dedent();
+        w.blank();
+        w.blank();
+    }
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, IrBlockKind::Pulse { .. }))
+    {
+        w.line("def _pulse_high(t, delay, period, width):");
+        w.indent();
+        w.line("\"\"\"True while a time-based pulse is high at t (edges within the time tolerance).\"\"\"");
+        w.line("tol = _time_tolerance()");
+        w.line("if t < delay - tol:");
+        w.line("    return False");
+        w.line("phase = (t - delay) % period");
+        w.line("if period - phase <= tol:");
+        w.line("    phase = 0.0");
+        w.line("return phase < period * width - tol");
         w.dedent();
         w.blank();
         w.blank();

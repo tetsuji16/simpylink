@@ -155,6 +155,7 @@ fn roundtrip_fixtures() {
         "math_blocks",
         "subsystem_gain",
         "accumulator",
+        "pulse_ramp",
     ] {
         let m = fx(name);
         let bytes = write_slx_bytes(&m, None).unwrap();
@@ -1103,4 +1104,27 @@ fn changed_solver_settings_are_written_back() {
         (back.model.config.solver, back.model.config.fixed_step),
         (SolverKind::Ode2, Some(0.5))
     );
+}
+
+/// #171: Ramp is written as a Reference to simulink/Sources/Ramp with InstanceData.
+#[test]
+fn ramp_is_a_library_reference() {
+    let m = fx("pulse_ramp");
+    let bytes = write_slx_bytes(&m, None).unwrap();
+    let pkg = read_package(&bytes).unwrap();
+    let xml = pkg
+        .parts
+        .iter()
+        .find(|p| p.name.ends_with("blockdiagram.xml"))
+        .map(|p| String::from_utf8_lossy(&p.data).to_string())
+        .unwrap();
+    assert!(
+        xml.contains("<P Name=\"SourceBlock\">simulink/Sources/Ramp</P>"),
+        "{xml}"
+    );
+    assert!(xml.contains("BlockType=\"DiscretePulseGenerator\""));
+    let back = read_slx_bytes(&bytes, "pulse_ramp").unwrap().model;
+    let ramp = back.root.blocks.iter().find(|b| b.name == "Ramp").unwrap();
+    assert_eq!(ramp.block_type, "Ramp");
+    assert_eq!(ramp.params.get("slope").map(String::as_str), Some("2"));
 }

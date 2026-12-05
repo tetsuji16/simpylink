@@ -481,6 +481,49 @@ pub fn lower_block_in(
             )
         }
         "Clock" => (IrBlockKind::Clock, cont),
+        "DiscretePulseGenerator" => {
+            if l.text("PulseType")? != "Time based" {
+                return Err(l.unsupported("sample-based Pulse Generator is not supported yet"));
+            }
+            if l.text("TimeSource")? != "Use simulation time" {
+                return Err(l.unsupported(
+                    "Pulse Generator with an external time signal is not supported yet",
+                ));
+            }
+            let period = l.scalar("Period")?;
+            let width_frac = l.scalar("PulseWidth")? / 100.0;
+            let amplitude = l.scalar("Amplitude")?;
+            let delay = l.scalar("PhaseDelay")?;
+            if !(period.is_finite() && period > 0.0) {
+                return Err(l.domain("period must be a positive finite number"));
+            }
+            if !(width_frac > 0.0 && width_frac < 1.0) {
+                return Err(l.domain("pulse width must be between 0 and 100 percent (exclusive)"));
+            }
+            if !(amplitude.is_finite() && delay.is_finite()) {
+                return Err(l.domain("amplitude and phase delay must be finite"));
+            }
+            (
+                IrBlockKind::Pulse {
+                    amplitude,
+                    period,
+                    width_frac,
+                    delay,
+                },
+                cont,
+            )
+        }
+        "Ramp" => {
+            let (slope, start, x0) = (
+                l.scalar("slope")?,
+                l.scalar("start")?,
+                l.scalar("InitialOutput")?,
+            );
+            if !(slope.is_finite() && start.is_finite() && x0.is_finite()) {
+                return Err(l.domain("slope, start time and initial output must be finite"));
+            }
+            (IrBlockKind::Ramp { slope, start, x0 }, cont)
+        }
         other => {
             return Err(Diagnostic::error(
                 E_UNSUPPORTED_BLOCK,

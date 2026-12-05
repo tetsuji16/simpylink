@@ -228,6 +228,19 @@ pub enum IrBlockKind {
         phase: f64,
     },
     Clock,
+    /// Time-based Pulse Generator (#171): `amplitude` for `width_frac` of each period.
+    Pulse {
+        amplitude: f64,
+        period: f64,
+        width_frac: f64,
+        delay: f64,
+    },
+    /// Ramp (#171): `x0` until `start`, then rising at `slope`.
+    Ramp {
+        slope: f64,
+        start: f64,
+        x0: f64,
+    },
 }
 
 impl IrBlockKind {
@@ -247,7 +260,9 @@ impl IrBlockKind {
             | IrBlockKind::UnitDelay { .. }
             | IrBlockKind::DiscreteIntegrator { .. }
             | IrBlockKind::SineWave { .. }
-            | IrBlockKind::Clock => false,
+            | IrBlockKind::Clock
+            | IrBlockKind::Pulse { .. }
+            | IrBlockKind::Ramp { .. } => false,
             IrBlockKind::Gain { .. }
             | IrBlockKind::GainVector { .. }
             | IrBlockKind::Mux { .. }

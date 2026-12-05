@@ -251,6 +251,46 @@ pub fn fixtures() -> Vec<Model> {
             ln(5, (5, 1), (6, 1)),
         ],
     ));
+    // Pulse Generator and Ramp, each to a Scope input and an Integrator (#171)
+    v.push(model(
+        "pulse_ramp",
+        1.2,
+        0.1,
+        1e-8,
+        1e-10,
+        vec![
+            blk(
+                1,
+                "DiscretePulseGenerator",
+                "Pulse Generator",
+                50.0,
+                40.0,
+                &[
+                    ("Amplitude", "2"),
+                    ("Period", "1"),
+                    ("PulseWidth", "25"),
+                    ("PhaseDelay", "0.1"),
+                ],
+            ),
+            blk(2, "Integrator", "Integrator", 130.0, 80.0, &[]),
+            blk(
+                3,
+                "Ramp",
+                "Ramp",
+                50.0,
+                140.0,
+                &[("slope", "2"), ("start", "0.5"), ("InitialOutput", "1")],
+            ),
+            blk(4, "Integrator", "Integrator1", 130.0, 180.0, &[]),
+            blk(5, "Scope", "Scope", 230.0, 100.0, &[("NumInputPorts", "4")]),
+        ],
+        vec![
+            ln_branch(1, (1, 1), (5, 1), (2, 1)),
+            ln(2, (2, 1), (5, 2)),
+            ln_branch(3, (3, 1), (5, 3), (4, 1)),
+            ln(4, (4, 1), (5, 4)),
+        ],
+    ));
     v.push(model(
         "first_order_lag",
         1.0,

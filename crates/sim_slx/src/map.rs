@@ -666,6 +666,16 @@ impl Reader<'_> {
             self.report.info.push(format!(
                 "{full}: PID Controller library block mapped to PIDController"
             ));
+        } else if bt == "Reference" && source == RAMP_SOURCE {
+            // Ramp is a masked library block; its values are in InstanceData (#171).
+            bt = "Ramp".into();
+            let inst: BTreeMap<String, String> =
+                b.children_named("InstanceData").flat_map(p_map).collect();
+            for k in RAMP_PARAMS {
+                if let Some(v) = inst.get(k).or_else(|| ps.get(k)) {
+                    params.insert(k.to_string(), v.clone());
+                }
+            }
         } else if bt == "SubSystem" {
             if let Some(value) = ps.get("TreatAsAtomicUnit") {
                 params.insert("TreatAsAtomicUnit".into(), value.clone());
@@ -1410,6 +1420,11 @@ fn branch_el(
     v
 }
 
+/// Library path of the Ramp block (#171).
+const RAMP_SOURCE: &str = "simulink/Sources/Ramp";
+/// Mask parameters of the Ramp block, as named in its InstanceData.
+const RAMP_PARAMS: [&str; 3] = ["slope", "start", "InitialOutput"];
+
 fn system_el(
     sys: &System,
     split: bool,
@@ -1419,8 +1434,11 @@ fn system_el(
     let mut s = XmlElement::new("System");
     for b in &sys.blocks {
         let mut e = XmlElement::new("Block");
+        let ramp = b.block_type == "Ramp";
         let (bt, extra) = if b.block_type == "PIDController" {
             ("Reference", true)
+        } else if ramp {
+            ("Reference", false)
         } else {
             (b.block_type.as_str(), false)
         };
@@ -1465,6 +1483,16 @@ fn system_el(
             e.push(p_el("SourceType", "PID 1dof"));
             let mut inst = XmlElement::new("InstanceData");
             for k in ["P", "I", "D", "N", "Controller", "Form", "TimeDomain"] {
+                if let Some(v) = b.params.get(k) {
+                    inst.push(p_el(k, v));
+                }
+            }
+            e.push(inst);
+        } else if ramp {
+            e.push(p_el("SourceBlock", RAMP_SOURCE));
+            e.push(p_el("SourceType", "Ramp"));
+            let mut inst = XmlElement::new("InstanceData");
+            for k in RAMP_PARAMS {
                 if let Some(v) = b.params.get(k) {
                     inst.push(p_el(k, v));
                 }

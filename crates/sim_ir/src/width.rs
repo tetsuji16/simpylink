@@ -158,7 +158,11 @@ fn out_widths(
     let w = match kind {
         IrBlockKind::Constant { .. } => 1,
         IrBlockKind::ConstantVector { values } => values.len(),
-        IrBlockKind::Step { .. } | IrBlockKind::SineWave { .. } | IrBlockKind::Clock => 1,
+        IrBlockKind::Step { .. }
+        | IrBlockKind::SineWave { .. }
+        | IrBlockKind::Clock
+        | IrBlockKind::Pulse { .. }
+        | IrBlockKind::Ramp { .. } => 1,
         IrBlockKind::Gain { .. } => ins.first().copied().unwrap_or(1),
         IrBlockKind::GainVector { gains } => {
             let k = gains.len();

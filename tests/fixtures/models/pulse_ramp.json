@@ -1,0 +1,183 @@
+{
+  "format": "simpylink-model",
+  "format_version": 1,
+  "name": "pulse_ramp",
+  "config": {
+    "start_time": 0.0,
+    "stop_time": 1.2,
+    "solver": "auto",
+    "rel_tol": 1e-8,
+    "abs_tol": 1e-10,
+    "max_step": null,
+    "output_step": 0.1
+  },
+  "next_sid": 6,
+  "next_line_id": 5,
+  "root": {
+    "blocks": [
+      {
+        "sid": 1,
+        "block_type": "DiscretePulseGenerator",
+        "name": "Pulse Generator",
+        "position": [
+          50.0,
+          40.0,
+          80.0,
+          70.0
+        ],
+        "orientation": "right",
+        "params": {
+          "Amplitude": "2",
+          "Period": "1",
+          "PhaseDelay": "0.1",
+          "PulseType": "Time based",
+          "PulseWidth": "25",
+          "SampleTime": "1",
+          "TimeSource": "Use simulation time"
+        }
+      },
+      {
+        "sid": 2,
+        "block_type": "Integrator",
+        "name": "Integrator",
+        "position": [
+          130.0,
+          80.0,
+          160.0,
+          112.0
+        ],
+        "orientation": "right",
+        "params": {
+          "InitialCondition": "0"
+        }
+      },
+      {
+        "sid": 3,
+        "block_type": "Ramp",
+        "name": "Ramp",
+        "position": [
+          50.0,
+          140.0,
+          80.0,
+          170.0
+        ],
+        "orientation": "right",
+        "params": {
+          "InitialOutput": "1",
+          "slope": "2",
+          "start": "0.5"
+        }
+      },
+      {
+        "sid": 4,
+        "block_type": "Integrator",
+        "name": "Integrator1",
+        "position": [
+          130.0,
+          180.0,
+          160.0,
+          212.0
+        ],
+        "orientation": "right",
+        "params": {
+          "InitialCondition": "0"
+        }
+      },
+      {
+        "sid": 5,
+        "block_type": "Scope",
+        "name": "Scope",
+        "position": [
+          230.0,
+          100.0,
+          260.0,
+          132.0
+        ],
+        "orientation": "right",
+        "params": {
+          "NumInputPorts": "4"
+        }
+      }
+    ],
+    "lines": [
+      {
+        "id": 1,
+        "src": {
+          "block": 1,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 5,
+          "port": 1
+        },
+        "branches": [
+          {
+            "tap": {
+              "segment": 0,
+              "t": 0.5
+            },
+            "points": [],
+            "dst": {
+              "block": 2,
+              "port": 1
+            },
+            "branches": []
+          }
+        ]
+      },
+      {
+        "id": 2,
+        "src": {
+          "block": 2,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 5,
+          "port": 2
+        },
+        "branches": []
+      },
+      {
+        "id": 3,
+        "src": {
+          "block": 3,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 5,
+          "port": 3
+        },
+        "branches": [
+          {
+            "tap": {
+              "segment": 0,
+              "t": 0.5
+            },
+            "points": [],
+            "dst": {
+              "block": 4,
+              "port": 1
+            },
+            "branches": []
+          }
+        ]
+      },
+      {
+        "id": 4,
+        "src": {
+          "block": 4,
+          "port": 1
+        },
+        "points": [],
+        "dst": {
+          "block": 5,
+          "port": 4
+        },
+        "branches": []
+      }
+    ]
+  }
+}

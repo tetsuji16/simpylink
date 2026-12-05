@@ -446,17 +446,60 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             diags.push(internal(format!("block {sid:?} was not lowered")));
             return fail(diags);
         };
-        if let IrBlockKind::Step { time, .. } = l.kind {
-            if time.is_finite()
-                && time > cfg.start_time
-                && time <= cfg.stop_time
-                && !bps.iter().any(|b| (b - time).abs() <= 1e-12)
-            {
+        let mut add = |time: f64| {
+            if time.is_finite() && time > cfg.start_time && time <= cfg.stop_time {
                 bps.push(time);
             }
+        };
+        match l.kind {
+            IrBlockKind::Step { time, .. } => add(time),
+            IrBlockKind::Ramp { start, .. } => add(start),
+            // Rising and falling edges of each period (#171).
+            IrBlockKind::Pulse {
+                period,
+                width_frac,
+                delay,
+                ..
+            } => {
+                let mut edges = 0usize;
+                // Start at the period that contains the start time.
+                let mut k = if delay < cfg.start_time {
+                    ((cfg.start_time - delay) / period).floor() as u64
+                } else {
+                    0
+                };
+                loop {
+                    let rise = delay + k as f64 * period;
+                    if rise > cfg.stop_time {
+                        break;
+                    }
+                    for time in [rise, rise + period * width_frac] {
+                        if time > cfg.start_time && time <= cfg.stop_time {
+                            edges += 1;
+                            add(time);
+                        }
+                    }
+                    if edges > MAX_PULSE_EDGES {
+                        let loc = lowered
+                            .get(sid)
+                            .map(|(_, fb)| Location::block(&fb.path, *sid))
+                            .unwrap_or_default();
+                        diags.push(Diagnostic::error(
+                            E_UNSUPPORTED_FEATURE,
+                            "too many pulse edges; increase the period or shorten the simulation",
+                            loc,
+                        ));
+                        return fail(diags);
+                    }
+                    k += 1;
+                }
+            }
+            _ => {}
         }
     }
     bps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    // Times closer than 1e-12 to the previous kept one are the same breakpoint.
+    bps.dedup_by(|later, kept| (*later - *kept).abs() <= 1e-12);
     // logs
     let by_sid: BTreeMap<BlockId, &IrBlock> = blocks.iter().map(|b| (b.sid, b)).collect();
     // Block names are only unique inside one system, so a channel inside a subsystem
@@ -630,6 +673,9 @@ fn make_channel_names_unique(logs: &mut [IrLog], diags: &mut Vec<Diagnostic>) {
         }
     }
 }
+
+/// Most breakpoints one Pulse Generator may add (#171).
+const MAX_PULSE_EDGES: usize = 100_000;
 
 /// Block kinds whose generated Python handles NumPy vector signals (#162, #163).
 fn vector_codegen(kind: &IrBlockKind) -> bool {
