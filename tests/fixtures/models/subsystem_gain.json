@@ -42,7 +42,9 @@
           85.0
         ],
         "orientation": "right",
-        "params": {},
+        "params": {
+          "TreatAsAtomicUnit": "off"
+        },
         "system": {
           "blocks": [
             {

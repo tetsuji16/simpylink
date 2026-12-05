@@ -418,3 +418,65 @@ fn sample_time_uses_variables() {
         })
     );
 }
+
+fn subsystem_block(m: &mut Model) -> &mut Block {
+    m.root
+        .blocks
+        .iter_mut()
+        .find(|b| b.block_type == "SubSystem")
+        .unwrap()
+}
+
+/// #175: an atomic subsystem compiles like a virtual one, with a warning.
+#[test]
+fn atomic_subsystem_is_simulated_as_virtual() {
+    let mut m = fx("subsystem_gain");
+    subsystem_block(&mut m)
+        .params
+        .insert("TreatAsAtomicUnit".into(), "on".into());
+    let c = compile(&m).unwrap();
+    let warnings: Vec<_> = c
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "W_ATOMIC_AS_VIRTUAL")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].message.contains("atomic subsystem 'Subsystem'"));
+    assert_eq!(c.ir, compile(&fx("subsystem_gain")).unwrap().ir);
+}
+
+/// #175: conditionally executed subsystems are rejected explicitly.
+#[test]
+fn enabled_subsystem_is_rejected() {
+    let mut m = fx("subsystem_gain");
+    let child = subsystem_block(&mut m).system.as_mut().unwrap();
+    child.blocks.push(Block {
+        sid: BlockId(20),
+        block_type: "EnablePort".into(),
+        name: "Enable".into(),
+        position: Rect::new(0.0, 0.0, 20.0, 20.0),
+        orientation: Orientation::Right,
+        params: Default::default(),
+        system: None,
+    });
+    m.next_sid = 21;
+    let f = compile(&m).unwrap_err();
+    assert!(
+        f.diagnostics.iter().any(|d| d.code == "E_UNSUPPORTED_FEATURE"
+            && d.message
+                == "conditionally executed subsystem 'Subsystem' (contains EnablePort) is not supported"),
+        "{:?}",
+        f.diagnostics
+    );
+}
+
+/// #175: TreatAsAtomicUnit only accepts on/off.
+#[test]
+fn treat_as_atomic_unit_must_be_on_or_off() {
+    let mut m = fx("subsystem_gain");
+    subsystem_block(&mut m)
+        .params
+        .insert("TreatAsAtomicUnit".into(), "yes".into());
+    let f = compile(&m).unwrap_err();
+    assert!(f.diagnostics.iter().any(|d| d.code == "E_INVALID_PARAM"));
+}

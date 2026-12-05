@@ -58,6 +58,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             Location::default(),
         )
     };
+    check_subsystems(&model.root, &SystemPath::root(), &mut diags);
     if has_errors(&diags) {
         return fail(diags);
     }
@@ -719,6 +720,52 @@ fn make_channel_names_unique(logs: &mut [IrLog], diags: &mut Vec<Diagnostic>) {
                 Location::default(),
             ));
         }
+    }
+}
+
+/// Block types that make a subsystem conditionally executed (#175).
+const CONDITIONAL_PORTS: [&str; 8] = [
+    "EnablePort",
+    "TriggerPort",
+    "ActionPort",
+    "ForEach",
+    "ForIterator",
+    "WhileIterator",
+    "ResetPort",
+    "StateControl",
+];
+
+/// Warns about atomic subsystems and rejects conditionally executed ones (#175).
+fn check_subsystems(sys: &sim_core::model::System, path: &SystemPath, diags: &mut Vec<Diagnostic>) {
+    for b in sys.blocks.iter().filter(|b| b.block_type == "SubSystem") {
+        let Some(child) = &b.system else {
+            continue;
+        };
+        if b.params.get("TreatAsAtomicUnit").is_some_and(|v| v == "on") {
+            diags.push(Diagnostic::warning(
+                W_ATOMIC_AS_VIRTUAL,
+                format!(
+                    "atomic subsystem '{}' is simulated as a virtual subsystem; execution order may differ from Simulink",
+                    b.name
+                ),
+                Location::block(path, b.sid),
+            ));
+        }
+        if let Some(port) = child
+            .blocks
+            .iter()
+            .find(|c| CONDITIONAL_PORTS.contains(&c.block_type.as_str()))
+        {
+            diags.push(Diagnostic::error(
+                E_UNSUPPORTED_FEATURE,
+                format!(
+                    "conditionally executed subsystem '{}' (contains {}) is not supported",
+                    b.name, port.block_type
+                ),
+                Location::block(path, b.sid),
+            ));
+        }
+        check_subsystems(child, &path.child(b.sid), diags);
     }
 }
 

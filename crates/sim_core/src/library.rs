@@ -439,7 +439,12 @@ static REGISTRY: &[BlockSpec] = &[
         display_name: "Subsystem",
         library: "Ports & Subsystems",
         default_size: (60.0, 40.0),
-        params: &[],
+        params: &[p(
+            "TreatAsAtomicUnit",
+            "Treat as atomic unit",
+            "off",
+            ParamKind::Enum(&["on", "off"]),
+        )],
         ports: ports_0_0,
         base_name: "Subsystem",
         description: "Virtual subsystem (ports follow its In/Out blocks)",

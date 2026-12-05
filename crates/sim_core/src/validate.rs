@@ -397,6 +397,8 @@ fn check_system(
         for ps in s.params {
             match b.params.get(ps.name) {
                 None if b.block_type == "Goto" && ps.name == "TagVisibility" => {}
+                // Older files have no TreatAsAtomicUnit; missing means "off" (#175).
+                None if b.block_type == "SubSystem" && ps.name == "TreatAsAtomicUnit" => {}
                 None => out.push(Diagnostic::error(
                     E_INVALID_PARAM,
                     format!("parameter '{}' is missing", ps.name),
