@@ -56,6 +56,8 @@ pub enum CliCommand {
         #[arg(long, value_parser = parse_timeout)]
         timeout: Option<f64>,
     },
+    /// Serve the Model Context Protocol on stdin/stdout (for AI assistants)
+    Mcp,
     /// Check the Python environment
     CheckPython {
         #[arg(long)]
@@ -286,6 +288,7 @@ pub fn run_cli(cmd: &CliCommand) -> i32 {
             run_run(model, out_dir, python.as_deref(), *keep_script, timeout)
         }
         CliCommand::CheckPython { python } => run_check_python(python.as_deref()),
+        CliCommand::Mcp => crate::mcp::run_mcp(),
     }
 }
 
