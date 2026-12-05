@@ -5,6 +5,14 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  # tag-release.yml calls this after pushing a tag: a tag pushed with
+  # GITHUB_TOKEN does not trigger the push event above.
+  workflow_call:
+    inputs:
+      tag:
+        description: Tag to build and publish, e.g. v0.3.0
+        type: string
+        required: true
 permissions:
   contents: read
 env:
@@ -14,23 +22,35 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       name: ${{ steps.name.outputs.name }}
+      tag: ${{ steps.name.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - id: name
         name: Check the tag against Cargo.toml
         shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
+          tag=""
+          if [ -n "${INPUT_TAG}" ]; then
+            tag="${INPUT_TAG}"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME}"
+          fi
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           if [ -z "$version" ]; then
             echo "::error::workspace.package.version not found in Cargo.toml"
             exit 1
           fi
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
-              echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml version ${version}"
+          if [ -n "${tag}" ]; then
+            if [ "${tag}" != "v${version}" ]; then
+              echo "::error::tag ${tag} does not match Cargo.toml version ${version}"
               exit 1
             fi
-            echo "name=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
+            echo "name=${tag}" >> "$GITHUB_OUTPUT"
+            echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           else
             echo "name=v${version}-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
@@ -39,6 +59,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo install cargo-about --version 0.9.3 --locked --features cli
       - run: cargo about generate --locked about.hbs -o THIRD_PARTY_LICENSES.html
@@ -75,6 +97,8 @@ jobs:
       PKG: simpylink-${{ needs.version.outputs.name }}-${{ matrix.suffix }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
       # rust-toolchain.toml pins the channel; the action installs it with the target.
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -111,7 +135,7 @@ jobs:
           path: ${{ env.PKG }}.${{ matrix.archive }}
 
   publish:
-    if: github.ref_type == 'tag'
+    if: needs.version.outputs.tag != ''
     needs: [version, build]
     runs-on: ubuntu-latest
     permissions:
@@ -126,6 +150,7 @@ jobs:
         run: cd dist && sha256sum simpylink-* > SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ needs.version.outputs.tag }}
           name: simpylink ${{ needs.version.outputs.name }}
           files: |
             dist/simpylink-*
