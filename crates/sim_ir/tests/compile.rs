@@ -73,6 +73,7 @@ fn step_gain_scope_ir_exact() {
                 abs_tol: 1e-6,
                 max_step: None,
                 fixed_step: None,
+                zero_crossing: true,
             },
             blocks: vec![
                 IrBlock {
@@ -153,6 +154,7 @@ fn step_gain_scope_ir_exact() {
                 signal: Some(SignalId(1)),
                 element: None,
             }],
+            zero_crossings: vec![],
             variables: vec![],
         }
     );

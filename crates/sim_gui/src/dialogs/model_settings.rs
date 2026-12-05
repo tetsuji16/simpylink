@@ -17,6 +17,8 @@ pub struct SettingsDialogState {
     pub output_step: String,
     /// Fixed step size for fixed-step solvers; empty = auto (#160).
     pub fixed_step: String,
+    /// Zero-crossing detection for variable-step solvers (#165).
+    pub zero_crossing: bool,
     pub errors: BTreeMap<&'static str, String>,
     original: SimConfig,
 }
@@ -40,6 +42,7 @@ impl SettingsDialogState {
                 .unwrap_or_else(|| "auto".into()),
             output_step: format!("{:?}", cfg.output_step),
             fixed_step: cfg.fixed_step.map(|h| format!("{h:?}")).unwrap_or_default(),
+            zero_crossing: cfg.zero_crossing,
             errors: BTreeMap::new(),
             original: cfg.clone(),
         }
@@ -116,6 +119,7 @@ impl SettingsDialogState {
             max_step,
             output_step: step,
             fixed_step,
+            zero_crossing: self.zero_crossing,
         })
     }
     /// Button press.

@@ -392,6 +392,13 @@ pub fn settings_dialog(ctx: &egui::Context, st: &mut AppState) {
                     }
                 });
                 ui.end_row();
+                // Zero crossings are only located by variable-step solvers (#165).
+                ui.label("Zero-crossing detection");
+                ui.add_enabled(
+                    !d.solver.is_fixed_step(),
+                    egui::Checkbox::without_text(&mut d.zero_crossing),
+                );
+                ui.end_row();
             });
             ui.label(
                 RichText::new(

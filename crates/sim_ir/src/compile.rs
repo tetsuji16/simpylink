@@ -522,6 +522,21 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         );
     }
     make_channel_names_unique(&mut logs, &mut diags);
+    // Zero crossings (#165): scalar continuous blocks, variable-step solvers only.
+    let zero_crossings: Vec<IrZeroCrossing> = if cfg.zero_crossing && !cfg.solver.is_fixed_step() {
+        blocks
+            .iter()
+            .filter(|b| b.sample_time == SampleTime::Continuous && b.width <= 1)
+            .flat_map(|b| {
+                (0..b.kind.num_zero_crossings()).map(|index| IrZeroCrossing {
+                    block_sid: b.sid,
+                    index,
+                })
+            })
+            .collect()
+    } else {
+        vec![]
+    };
     let ir = SimIr {
         model_name: model.name.clone(),
         config: IrConfig {
@@ -533,6 +548,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             abs_tol: cfg.abs_tol,
             max_step: cfg.max_step,
             fixed_step,
+            zero_crossing: cfg.zero_crossing,
         },
         blocks,
         signals,
@@ -541,6 +557,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         discrete_rates: rates,
         breakpoints: bps,
         logs,
+        zero_crossings,
         variables: model
             .variables
             .iter()

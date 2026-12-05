@@ -41,6 +41,17 @@ pub struct SimConfig {
     /// Fixed step size for fixed-step solvers; `None` = auto (#99). Format v2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fixed_step: Option<f64>,
+    /// Locate zero crossings with the variable-step solver (#165). Format v2 when off.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub zero_crossing: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
 }
 
 impl Default for SimConfig {
@@ -54,6 +65,7 @@ impl Default for SimConfig {
             max_step: None,
             output_step: 0.01,
             fixed_step: None,
+            zero_crossing: true,
         }
     }
 }
@@ -238,6 +250,7 @@ impl Model {
         if !self.variables.is_empty()
             || self.config.solver.is_fixed_step()
             || self.config.fixed_step.is_some()
+            || !self.config.zero_crossing
         {
             2
         } else {

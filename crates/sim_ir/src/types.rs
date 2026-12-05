@@ -27,6 +27,8 @@ pub struct SimIr {
     pub discrete_rates: Vec<(f64, f64)>,
     pub breakpoints: Vec<f64>,
     pub logs: Vec<IrLog>,
+    /// Zero crossings located by the variable-step solver, in execution order (#165).
+    pub zero_crossings: Vec<IrZeroCrossing>,
     /// Evaluated model variables in name order (informational, #156).
     pub variables: Vec<IrVariable>,
 }
@@ -54,6 +56,16 @@ pub struct IrConfig {
     pub max_step: Option<f64>,
     /// Fixed step size (fixed-step solvers only, #99). `None` = auto or variable-step.
     pub fixed_step: Option<f64>,
+    /// Zero-crossing detection enabled in the model settings (#165).
+    pub zero_crossing: bool,
+}
+
+/// One zero-crossing quantity of a block (#165).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IrZeroCrossing {
+    pub block_sid: BlockId,
+    /// Number of the quantity within the block, from 0.
+    pub index: u32,
 }
 
 /// One signal.
@@ -267,6 +279,14 @@ impl IrBlockKind {
             | IrBlockKind::UnitDelay { x0_vec, .. }
             | IrBlockKind::DiscreteIntegrator { x0_vec, .. } => x0_vec.as_ref().map_or(1, Vec::len),
             _ => 1,
+        }
+    }
+    /// Number of zero-crossing quantities of a scalar continuous block (#165).
+    pub fn num_zero_crossings(&self) -> u32 {
+        match self {
+            IrBlockKind::Saturate { .. } => 2,
+            IrBlockKind::Switch { .. } | IrBlockKind::Abs => 1,
+            _ => 0,
         }
     }
     /// True for blocks whose state count equals their signal width (#162).

@@ -249,6 +249,64 @@ fn demux_exprs(c: &Ctx, b: &IrBlock, widths: &[usize]) -> Vec<String> {
         .collect()
 }
 
+/// Writes `zero_crossing_signals` (#165): one quantity per zero crossing, whose sign
+/// changes the solver locates.
+fn zero_crossing_signals(w: &mut PyWriter, c: &Ctx, ir: &SimIr, zoh: bool) -> R<()> {
+    w.line("def zero_crossing_signals(t, x, d, t_seg):");
+    w.indent();
+    w.line(
+        "\"\"\"Return the zero-crossing quantities (sign changes are located by the solver).\"\"\"",
+    );
+    w.line(if zoh {
+        "y = _compute_outputs(t, x, d, t_seg, False)"
+    } else {
+        "y = compute_outputs(t, x, d, t_seg)"
+    });
+    w.line("return [");
+    for zc in &ir.zero_crossings {
+        let b = ir
+            .blocks
+            .iter()
+            .find(|b| b.sid == zc.block_sid)
+            .ok_or_else(|| {
+                CodegenError::Internal(format!("zero crossing of unknown block {:?}", zc.block_sid))
+            })?;
+        let vb = b.var_base.to_uppercase();
+        let expr = match (&b.kind, zc.index) {
+            (IrBlockKind::Saturate { .. }, 0) => format!("{} - {vb}_UPPER_LIMIT", c.uy(b, 0)),
+            (IrBlockKind::Saturate { .. }, _) => format!("{} - {vb}_LOWER_LIMIT", c.uy(b, 0)),
+            (
+                IrBlockKind::Switch {
+                    criteria: 0 | 1, ..
+                },
+                _,
+            ) => {
+                format!("{} - {vb}_THRESHOLD", c.uy(b, 1))
+            }
+            (IrBlockKind::Switch { .. }, _) | (IrBlockKind::Abs, _) => {
+                let i = usize::from(matches!(b.kind, IrBlockKind::Switch { .. }));
+                c.uy(b, i)
+            }
+            _ => {
+                return Err(CodegenError::Internal(format!(
+                    "'{}' has no zero crossing {}",
+                    b.name, zc.index
+                )))
+            }
+        };
+        w.line(&format!(
+            "    {expr},  # {} (SID {})",
+            py_comment(&b.name),
+            b.sid.0
+        ));
+    }
+    w.line("]");
+    w.dedent();
+    w.blank();
+    w.blank();
+    Ok(())
+}
+
 fn period(b: &IrBlock) -> R<String> {
     match b.sample_time {
         sim_ir::SampleTime::Discrete { period, .. } => py_float(period),
@@ -627,6 +685,7 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.line(&format!("DISCRETE_RATES = [{}]", rates?.join(", ")));
     let bps: R<Vec<String>> = ir.breakpoints.iter().map(|v| py_float(*v)).collect();
     w.line(&format!("BREAKPOINTS = [{}]", bps?.join(", ")));
+    w.line(&format!("NUM_ZERO_CROSSINGS = {}", ir.zero_crossings.len()));
     if ir.logs.is_empty() {
         w.line("LOG_CHANNELS = []");
     } else {
@@ -754,6 +813,9 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.dedent();
     w.blank();
     w.blank();
+    if !ir.zero_crossings.is_empty() {
+        zero_crossing_signals(&mut w, &c, ir, has_discrete_zoh)?;
+    }
     // update_discrete_states
     w.line("def update_discrete_states(t, x, d, y, hits):");
     w.indent();

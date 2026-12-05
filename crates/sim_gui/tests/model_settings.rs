@@ -134,3 +134,14 @@ fn fixed_step_field() {
     d.solver = SolverKind::Ode45;
     assert_eq!(d.validate().unwrap().fixed_step, None);
 }
+
+/// #165: the zero-crossing detection checkbox (on by default).
+#[test]
+fn zero_crossing_checkbox() {
+    let mut d = SettingsDialogState::open(&SimConfig::default());
+    assert!(d.zero_crossing);
+    d.zero_crossing = false;
+    let cfg = stop_of(d.press(DialogButton::Ok));
+    assert!(!cfg.zero_crossing);
+    assert!(!SettingsDialogState::open(&cfg).zero_crossing);
+}

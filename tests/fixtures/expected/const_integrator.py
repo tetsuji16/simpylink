@@ -49,6 +49,7 @@ NUM_DISC_STATES = 0
 D0 = []
 DISCRETE_RATES = []
 BREAKPOINTS = []
+NUM_ZERO_CROSSINGS = 0
 LOG_CHANNELS = [
     {"name": "Scope/1", "block_sid": 3, "port": 1},
 ]
@@ -204,6 +205,63 @@ def major_time_points():
     return points
 
 
+def _zero_crossing_events(t_cur, x_cur, d_hold, t_seg):
+    """Terminal events for the zero crossings that are not exactly zero at t_cur."""
+    if NUM_ZERO_CROSSINGS == 0:
+        return None
+    g0 = zero_crossing_signals(t_cur, x_cur, d_hold, t_seg)
+    events = []
+    for i in range(NUM_ZERO_CROSSINGS):
+        if g0[i] == 0.0:
+            # A quantity sitting on zero would stop the solver at once, forever.
+            continue
+        g = (lambda i: lambda tt, xx: zero_crossing_signals(tt, xx, d_hold, t_seg)[i])(i)
+        g.terminal = True
+        events.append(g)
+    return events or None
+
+
+def integrate_interval(t, t_next, x, d_hold):
+    """Integrate from t to t_next, restarting the solver at each zero crossing."""
+    def solve(t0, t1, x0, events):
+        sol = solve_ivp(
+            lambda tt, xx: compute_derivatives(tt, xx, d_hold, t),
+            (t0, t1),
+            x0,
+            method=SOLVER,
+            rtol=REL_TOL,
+            atol=ABS_TOL,
+            max_step=MAX_STEP,
+            events=events,
+        )
+        if not sol.success:
+            raise SimulationError(
+                f"solver failed between t={t!r} and t={t_next!r}: {sol.message}"
+            )
+        return sol
+
+    t_cur, x_cur = t, x
+    for _ in range(1000):
+        sol = solve(t_cur, t_next, x_cur, _zero_crossing_events(t_cur, x_cur, d_hold, t))
+        if sol.status != 1:
+            x_cur = sol.y[:, -1].copy()
+            break
+        t_event = sol.t[-1]
+        eps = 1e-12 * max(1.0, abs(t_event))
+        # The step that found the crossing already used inputs from after it:
+        # integrate again up to just before the crossing.
+        if t_event - eps > t_cur:
+            x_cur = solve(t_cur, t_event - eps, x_cur, None).y[:, -1].copy()
+        else:
+            x_cur = sol.y[:, -1].copy()
+        t_cur = t_event + eps
+        if t_cur >= t_next:
+            break
+    else:
+        raise SimulationError(f"too many zero crossings between t={t!r} and t={t_next!r}")
+    return x_cur
+
+
 def simulate():
     """Run the simulation and return (times, values) as NumPy arrays."""
     x = np.array(X0, dtype=float)
@@ -230,20 +288,7 @@ def simulate():
                     SOLVER,
                 )
             elif SOLVER != "discrete":
-                sol = solve_ivp(
-                    lambda tt, xx: compute_derivatives(tt, xx, d_hold, t),
-                    (t, t_next),
-                    x,
-                    method=SOLVER,
-                    rtol=REL_TOL,
-                    atol=ABS_TOL,
-                    max_step=MAX_STEP,
-                )
-                if not sol.success:
-                    raise SimulationError(
-                        f"solver failed between t={t!r} and t={t_next!r}: {sol.message}"
-                    )
-                x = sol.y[:, -1].copy()
+                x = integrate_interval(t, t_next, x, d_hold)
     return np.array(times, dtype=float), np.array(rows, dtype=float).reshape(len(times), len(LOG_CHANNELS))
 
 

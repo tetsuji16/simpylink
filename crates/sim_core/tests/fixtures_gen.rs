@@ -221,6 +221,36 @@ pub fn fixtures() -> Vec<Model> {
             ln(6, (5, 2), (6, 2)),
         ],
     ));
+    // Clock -> Switch (u2 >= 1.234) -> Integrator: zero crossing at t = 1.234 (#165)
+    v.push(model(
+        "switch_clock_integrator",
+        2.0,
+        0.5,
+        1e-3,
+        1e-6,
+        vec![
+            c(1, "Constant", "1", 30.0),
+            blk(2, "Clock", "Clock", 50.0, 90.0, &[]),
+            c(3, "Constant1", "0", 150.0),
+            blk(
+                4,
+                "Switch",
+                "Switch",
+                130.0,
+                80.0,
+                &[("Criteria", "u2 >= Threshold"), ("Threshold", "1.234")],
+            ),
+            blk(5, "Integrator", "Integrator", 210.0, 79.0, &[]),
+            scope(6, 290.0),
+        ],
+        vec![
+            ln(1, (1, 1), (4, 1)),
+            ln(2, (2, 1), (4, 2)),
+            ln(3, (3, 1), (4, 3)),
+            ln(4, (4, 1), (5, 1)),
+            ln(5, (5, 1), (6, 1)),
+        ],
+    ));
     v.push(model(
         "first_order_lag",
         1.0,
