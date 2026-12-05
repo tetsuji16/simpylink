@@ -19,6 +19,9 @@ use sim_runner::{RunStatus, SimResults};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+/// Most lines kept in the run log; older lines are dropped.
+pub const MAX_RUN_LOG_LINES: usize = 10_000;
+
 /// An open model.
 pub struct Document {
     pub model: Model,
@@ -89,7 +92,8 @@ pub struct AppState {
     pub results_generation: u64,
     /// `revision` at the moment the run that produced `results` was started.
     pub results_revision: Option<u64>,
-    pub run_log: Vec<String>,
+    /// Output of the current or last run; at most [`MAX_RUN_LOG_LINES`] lines.
+    pub run_log: std::collections::VecDeque<String>,
     pub open_scopes: BTreeSet<BlockId>,
     pub scope_reset: bool,
     pub code_view: Option<CodeViewState>,
@@ -145,7 +149,7 @@ impl AppState {
             scope_cache: Default::default(),
             results_generation: 0,
             results_revision: None,
-            run_log: vec![],
+            run_log: Default::default(),
             open_scopes: BTreeSet::new(),
             scope_reset: false,
             code_view: None,
@@ -565,6 +569,13 @@ impl AppState {
         Ok(())
     }
 
+    /// Appends lines to the run log, dropping the oldest beyond [`MAX_RUN_LOG_LINES`].
+    pub fn push_run_log(&mut self, lines: impl IntoIterator<Item = String>) {
+        self.run_log.extend(lines);
+        let excess = self.run_log.len().saturating_sub(MAX_RUN_LOG_LINES);
+        self.run_log.drain(..excess);
+    }
+
     /// Replaces the simulation results and drops everything derived from them.
     pub fn set_results(&mut self, results: Option<SimResults>) {
         self.results = results;
@@ -680,13 +691,13 @@ impl AppState {
     pub fn poll_sim(&mut self) {
         match self.sim.poll() {
             SimUpdate::None => {}
-            SimUpdate::Log(l) => self.run_log.extend(l),
+            SimUpdate::Log(l) => self.push_run_log(l),
             SimUpdate::Done {
                 results,
                 summary,
                 log,
             } => {
-                self.run_log.extend(log);
+                self.push_run_log(log);
                 self.status = match &summary.status {
                     RunStatus::Succeeded if summary.error.is_none() => {
                         format!(

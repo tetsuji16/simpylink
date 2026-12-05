@@ -197,6 +197,12 @@ impl EventQueue {
         self.lock().dropped
     }
 
+    /// True when the stream is closed and every event has been taken.
+    fn is_drained_and_closed(&self) -> bool {
+        let st = self.lock();
+        st.closed && st.events.is_empty()
+    }
+
     fn try_pop(&self) -> Option<RunEvent> {
         self.lock().pop_front()
     }
@@ -233,6 +239,15 @@ impl EventQueue {
                 Err(p) => p.into_inner(),
             };
         }
+    }
+}
+
+/// Closes an [`EventQueue`] when dropped, including during unwinding.
+struct CloseOnDrop(Arc<EventQueue>);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
     }
 }
 
@@ -400,6 +415,9 @@ impl RunHandle {
         let (c2, s2) = (child.clone(), stop.clone());
         let finished_events = events.clone();
         std::thread::spawn(move || {
+            // Closes the queue even if this thread unwinds before `Finished` is
+            // pushed, so the reader can tell that no outcome will arrive (#215).
+            let _close_on_exit = CloseOnDrop(finished_events.clone());
             let mut timed_out = false;
             let code = loop {
                 let mut guard = match c2.lock() {
@@ -456,6 +474,11 @@ impl RunHandle {
             v.push(e);
         }
         v
+    }
+
+    /// True when the runner thread is gone and no `Finished` event will arrive.
+    pub fn is_disconnected(&self) -> bool {
+        !self.finished && self.events.is_drained_and_closed()
     }
 
     /// Blocks until the next event (or timeout).
@@ -535,6 +558,46 @@ pub fn run_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn handle_on(events: Arc<EventQueue>) -> RunHandle {
+        RunHandle {
+            child: Arc::new(Mutex::new(None)),
+            events,
+            finished: false,
+            stop_requested: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// #215: a closed queue without `Finished` means the runner thread is gone.
+    #[test]
+    fn closed_queue_without_finished_is_disconnected() {
+        let q = Arc::new(EventQueue::new());
+        let mut h = handle_on(q.clone());
+        assert!(!h.is_disconnected());
+        q.push_line(RunEvent::Stdout("x".into()));
+        {
+            // The guard closes the queue as a panicking runner thread would.
+            let _g = CloseOnDrop(q.clone());
+        }
+        assert!(!h.is_disconnected(), "events are still pending");
+        assert_eq!(h.poll_events().len(), 1);
+        assert!(h.is_disconnected());
+    }
+
+    #[test]
+    fn finished_run_is_not_disconnected() {
+        let q = Arc::new(EventQueue::new());
+        let mut h = handle_on(q.clone());
+        q.push_control(RunEvent::Finished(RunOutcome {
+            status: RunStatus::Stopped,
+            stdout: vec![],
+            stderr: vec![],
+            elapsed: Duration::ZERO,
+        }));
+        q.close();
+        assert_eq!(h.poll_events().len(), 1);
+        assert!(!h.is_disconnected());
+    }
 
     fn lines_of(bytes: &[u8]) -> Vec<String> {
         let mut v = vec![];

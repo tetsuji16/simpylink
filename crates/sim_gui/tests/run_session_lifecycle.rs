@@ -92,3 +92,59 @@ fn run_directory_has_the_documented_suffix() {
         dir.display()
     );
 }
+
+// ---- #215: run directories and the run log
+
+fn run_to_end(sim: &mut SimSession) {
+    let t0 = Instant::now();
+    while sim.is_running() && t0.elapsed() < Duration::from_secs(60) {
+        sim.poll();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!sim.is_running(), "run did not finish");
+}
+
+#[test]
+fn old_run_directories_are_removed() {
+    let mut model = load_from_path(&fixture("step_gain_scope.json")).expect("load fixture");
+    model.name = "dir_cleanup".into();
+    let mut sim = SimSession::new();
+    let mut seen = vec![];
+    for _ in 0..3 {
+        sim.start(&model).expect("start");
+        run_to_end(&mut sim);
+        seen.push(sim.run_directories().last().cloned().expect("dir"));
+    }
+    // The newest two survive a start (the previous one is kept for its script).
+    assert!(!seen[0].exists(), "{:?}", seen[0]);
+    assert!(seen[1].exists() && seen[2].exists());
+    assert_eq!(sim.run_directories(), &seen[1..]);
+    sim.abandon();
+    assert!(!seen[1].exists() && !seen[2].exists());
+    assert!(sim.run_directories().is_empty());
+}
+
+#[test]
+fn dropping_the_session_removes_its_run_directories() {
+    let mut model = load_from_path(&fixture("step_gain_scope.json")).expect("load fixture");
+    model.name = "dir_cleanup_drop".into();
+    let mut sim = SimSession::new();
+    sim.start(&model).expect("start");
+    run_to_end(&mut sim);
+    let dir = sim.run_directories()[0].clone();
+    assert!(dir.exists());
+    drop(sim);
+    assert!(!dir.exists());
+}
+
+#[test]
+fn run_log_is_capped() {
+    use sim_gui::state::{AppState, MAX_RUN_LOG_LINES};
+    let mut st = AppState::new();
+    st.push_run_log((0..MAX_RUN_LOG_LINES + 5).map(|i| i.to_string()));
+    assert_eq!(st.run_log.len(), MAX_RUN_LOG_LINES);
+    assert_eq!(st.run_log.front().map(String::as_str), Some("5"));
+    st.push_run_log(["last".to_string()]);
+    assert_eq!(st.run_log.len(), MAX_RUN_LOG_LINES);
+    assert_eq!(st.run_log.back().map(String::as_str), Some("last"));
+}
