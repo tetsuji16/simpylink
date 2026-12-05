@@ -476,27 +476,28 @@ pub fn quick_insert(ctx: &egui::Context, st: &mut AppState, canvas_origin: egui:
 /// "Save changes?" confirmation. Returns true if the user picked "Save" (the caller shows the save dialog).
 pub fn confirm_dialog(ctx: &egui::Context, st: &mut AppState) -> Option<PendingAction> {
     let pending = st.confirm.clone()?;
+    let message = st.confirm_message()?;
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        st.confirm = None;
+        return None;
+    }
     let mut save = None;
-    egui::Window::new("Save changes?")
-        .collapsible(false)
-        .resizable(false)
-        .show(ctx, |ui| {
-            ui.label(format!(
-                "Save changes to '{}' before closing?",
-                st.doc.model.name
-            ));
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
-                    save = Some(pending.clone());
-                }
-                if ui.button("Don't Save").clicked() {
-                    st.perform(pending.clone());
-                }
-                if ui.button("Cancel").clicked() {
-                    st.confirm = None;
-                }
-            });
+    // A modal blocks pointer input to everything behind it (#213).
+    egui::Modal::new(egui::Id::new("save_changes_modal")).show(ctx, |ui| {
+        ui.heading("Save changes?");
+        ui.label(message);
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                save = Some(pending.clone());
+            }
+            if ui.button("Don't Save").clicked() {
+                st.perform(pending.clone());
+            }
+            if ui.button("Cancel").clicked() {
+                st.confirm = None;
+            }
         });
+    });
     save
 }
 

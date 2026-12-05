@@ -602,7 +602,10 @@ impl eframe::App for SimpylinkApp {
         if self.state.quit_confirmed {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
-        self.shortcuts(&ctx);
+        // While a modal dialog is open, shortcuts and canvas input are ignored (#213).
+        if !self.state.modal_open() {
+            self.shortcuts(&ctx);
+        }
         self.state.poll_sim();
         if self.state.sim.is_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -687,6 +690,15 @@ impl eframe::App for SimpylinkApp {
             .show(ui, |ui| {
                 self.canvas_origin = ui.max_rect().min;
                 let st = &mut self.state;
+                if st.modal_open() {
+                    // Paint only: no input reaches the canvas behind the dialog.
+                    let (response, painter) =
+                        ui.allocate_painter(ui.available_size(), egui::Sense::hover());
+                    if let Some(sys) = st.doc.model.system(&st.doc.path) {
+                        crate::canvas::widget::paint(&painter, response.rect, sys, &st.canvas);
+                    }
+                    return;
+                }
                 let actions = CanvasWidget {
                     model: &st.doc.model,
                     path: &st.doc.path,

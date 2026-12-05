@@ -558,6 +558,22 @@ impl AppState {
         Ok(())
     }
 
+    /// Text of the unsaved-changes dialog for the pending action; None when no dialog is open.
+    pub fn confirm_message(&self) -> Option<String> {
+        let name = &self.doc.model.name;
+        let what = match self.confirm.as_ref()? {
+            PendingAction::New => "creating a new model",
+            PendingAction::Open(_) => "opening another model",
+            PendingAction::Quit => "closing",
+        };
+        Some(format!("Save changes to {name} before {what}?"))
+    }
+
+    /// True while a modal dialog is open; the canvas must ignore keyboard and pointer input.
+    pub fn modal_open(&self) -> bool {
+        self.confirm.is_some()
+    }
+
     /// Requests an action that may discard changes.
     pub fn request(&mut self, action: PendingAction) -> bool {
         if self.doc.history.is_dirty() {
