@@ -3015,7 +3015,7 @@ dependencies = [
 
 [[package]]
 name = "sim_app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "eframe",
@@ -3031,7 +3031,7 @@ dependencies = [
 
 [[package]]
 name = "sim_codegen_py"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sim_core",
  "sim_ir",
@@ -3040,7 +3040,7 @@ dependencies = [
 
 [[package]]
 name = "sim_core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3050,7 +3050,7 @@ dependencies = [
 
 [[package]]
 name = "sim_gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "eframe",
  "egui",
@@ -3066,7 +3066,7 @@ dependencies = [
 
 [[package]]
 name = "sim_integration"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sim_codegen_py",
  "sim_core",
@@ -3078,7 +3078,7 @@ dependencies = [
 
 [[package]]
 name = "sim_ir"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "sim_core",
  "thiserror 2.0.21",
@@ -3086,7 +3086,7 @@ dependencies = [
 
 [[package]]
 name = "sim_runner"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3096,7 +3096,7 @@ dependencies = [
 
 [[package]]
 name = "sim_slx"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "quick-xml",
  "serde_json",
