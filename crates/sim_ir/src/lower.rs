@@ -16,6 +16,7 @@ use sim_core::workspace::Workspace;
 /// Lowered block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lowered {
+    /// What the block computes.
     pub kind: IrBlockKind,
     /// None = inherited (-1).
     pub sample_time: Option<SampleTime>,

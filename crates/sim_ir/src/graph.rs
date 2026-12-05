@@ -27,7 +27,9 @@ pub fn passes_through(b: &Block) -> bool {
 /// A non-virtual block with its location.
 #[derive(Debug, Clone)]
 pub struct FlatBlock<'a> {
+    /// System that contains the block.
     pub path: SystemPath,
+    /// The block.
     pub block: &'a Block,
 }
 

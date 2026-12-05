@@ -6,10 +6,15 @@ use std::collections::BTreeMap;
 /// Input for resolution.
 #[derive(Debug, Clone)]
 pub struct StInput {
+    /// Block SID.
     pub sid: BlockId,
+    /// Block name, for error messages.
     pub name: String,
+    /// Sample time from the block's parameters; `None` = inherited.
     pub declared: Option<SampleTime>,
+    /// True if the block needs a discrete rate (it has discrete states).
     pub needs_discrete: bool,
+    /// Blocks driving this block's inputs.
     pub drivers: Vec<BlockId>,
 }
 

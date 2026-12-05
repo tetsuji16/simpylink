@@ -1,4 +1,5 @@
 //! sim_ir: compiles a `sim_core` model into a Simulation IR (DES-03).
+#![warn(missing_docs)]
 
 pub mod compile;
 pub mod graph;
