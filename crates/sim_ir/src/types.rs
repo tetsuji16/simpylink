@@ -27,6 +27,19 @@ pub struct SimIr {
     pub discrete_rates: Vec<(f64, f64)>,
     pub breakpoints: Vec<f64>,
     pub logs: Vec<IrLog>,
+    /// Evaluated model variables in name order (informational, #156).
+    pub variables: Vec<IrVariable>,
+}
+
+/// One evaluated model variable (informational in generated code).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IrVariable {
+    /// Variable name as written in `Model::variables` (may contain dots).
+    pub name: String,
+    /// Expression text as written by the user.
+    pub expr: String,
+    /// Evaluated value.
+    pub value: sim_core::expr::Value,
 }
 
 /// Solver configuration.

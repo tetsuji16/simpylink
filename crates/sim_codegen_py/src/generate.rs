@@ -321,6 +321,23 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
     }))
 }
 
+/// A scalar as a float, a matrix as a list of row lists.
+fn py_value(v: &sim_core::expr::Value) -> R<String> {
+    match v {
+        sim_core::expr::Value::Scalar(x) => py_float(*x),
+        sim_core::expr::Value::Matrix(m) => {
+            let rows: R<Vec<String>> = (0..m.rows)
+                .map(|r| {
+                    let cells: R<Vec<String>> =
+                        (0..m.cols).map(|c| py_float(m.get(r, c))).collect();
+                    Ok(format!("[{}]", cells?.join(", ")))
+                })
+                .collect();
+            Ok(format!("[{}]", rows?.join(", ")))
+        }
+    }
+}
+
 fn by_sid(ir: &SimIr) -> Vec<&IrBlock> {
     let mut v: Vec<&IrBlock> = ir.blocks.iter().collect();
     v.sort_by_key(|b| b.sid);
@@ -419,6 +436,23 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         }
     ));
     w.blank();
+    if !ir.variables.is_empty() {
+        w.line(&bar);
+        w.line("# Model variables (evaluated by simpylink; informational, parameters below already use these values)");
+        w.line(&bar);
+        w.line("MODEL_VARIABLES = {");
+        for v in &ir.variables {
+            w.line(&format!(
+                "    {}: {},  # {} = {}",
+                py_str(&v.name),
+                py_value(&v.value)?,
+                py_comment(&v.name),
+                py_comment(&v.expr)
+            ));
+        }
+        w.line("}");
+        w.blank();
+    }
     w.line(&bar);
     w.line("# Block parameters");
     w.line(&bar);

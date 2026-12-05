@@ -148,6 +148,7 @@ fn step_gain_scope_ir_exact() {
                 port: 1,
                 signal: Some(SignalId(1)),
             }],
+            variables: vec![],
         }
     );
 }

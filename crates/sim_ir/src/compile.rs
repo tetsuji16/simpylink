@@ -511,6 +511,17 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         discrete_rates: rates,
         breakpoints: bps,
         logs,
+        variables: model
+            .variables
+            .iter()
+            .filter_map(|(name, expr)| {
+                ws.get(name).map(|value| IrVariable {
+                    name: name.clone(),
+                    expr: expr.clone(),
+                    value: value.clone(),
+                })
+            })
+            .collect(),
     };
     Ok(CompiledModel {
         ir,
