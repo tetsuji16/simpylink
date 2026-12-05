@@ -6,8 +6,16 @@ Releases are built by `.github/workflows/release.yml` (#180).
 
 1. Update `version` under `[workspace.package]` in the root `Cargo.toml`, run
    `cargo build` so `Cargo.lock` follows, and add a section to `CHANGELOG.md`.
-2. Merge the change into `main` and wait for CI to pass.
-3. Tag the merge commit and push the tag:
+2. Merge the change into `main`.
+3. `.github/workflows/tag-release.yml` runs on every push to `main`. When the tag
+   `v` + the `Cargo.toml` version does not exist yet, it creates it as an annotated
+   tag on the first commit of `main`'s first-parent history that has that version
+   (the merge of step 2), pushes it, and calls `release.yml` for it. When the tag
+   exists it does nothing. It can also be started by hand from the Actions tab.
+
+   A tag pushed with `GITHUB_TOKEN` does not start other workflows, which is why
+   `tag-release.yml` calls `release.yml` itself (`workflow_call`). Pushing a tag by
+   hand still works and starts `release.yml` directly:
 
    ```bash
    git tag -a v0.3.0 -m "simpylink v0.3.0"
