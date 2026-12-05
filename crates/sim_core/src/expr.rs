@@ -144,7 +144,8 @@ fn lex(src: &str) -> Result<Vec<Token>, ExprError> {
                     }
                 }
                 match src[start..i].parse::<f64>() {
-                    Ok(v) => Tok::Num(v),
+                    Ok(v) if v.is_finite() => Tok::Num(v),
+                    Ok(_) => return err("number is out of range", start),
                     Err(_) => return err("invalid number", start),
                 }
             } else if c.is_ascii_alphabetic() || c == b'_' {
@@ -217,6 +218,10 @@ struct Parser<'w> {
     paren_depth: usize,
     /// Current nesting of `parse_unary`; every recursive cycle passes through it.
     depth: usize,
+    /// The expression asks for a non-finite value on purpose: it names `inf`, uses a
+    /// non-finite variable, or divides by zero (MATLAB gives `Inf`). A non-finite final
+    /// result is then accepted; otherwise it is an overflow and is rejected (#200).
+    explicit_nonfinite: bool,
 }
 
 /// Deepest nesting (parentheses, brackets, unary signs, `^` chains) an expression may have.
@@ -288,6 +293,9 @@ impl Parser<'_> {
                     } else {
                         '/'
                     };
+                    if op == '/' && r == Value::Scalar(0.0) {
+                        self.explicit_nonfinite = true;
+                    }
                     v = binop(&v, &r, op, t.pos)?;
                 }
                 _ => break,
@@ -322,16 +330,45 @@ impl Parser<'_> {
             _ => self.parse_power(),
         }
     }
+    /// `a ^ b ^ c` is `(a ^ b) ^ c`: MATLAB's `^` is left-associative (#200). An
+    /// exponent may carry its own sign (`2^-1`).
     fn parse_power(&mut self) -> Result<Value, ExprError> {
-        let base = self.parse_primary()?;
-        if (self.peek().tok == Tok::Caret || self.peek().tok == Tok::DotCaret)
+        let mut base = self.parse_primary()?;
+        let mut chain = 0usize;
+        while (self.peek().tok == Tok::Caret || self.peek().tok == Tok::DotCaret)
             && !self.is_element_boundary()
         {
+            // A chain of `^` counts against the same limit as nesting.
+            chain += 1;
+            if self.depth + chain >= MAX_EXPR_DEPTH {
+                return err("expression is nested too deeply", self.peek().pos);
+            }
             let t = self.next();
-            let e = self.parse_unary()?;
-            return binop(&base, &e, '^', t.pos);
+            let e = self.parse_power_operand()?;
+            base = binop(&base, &e, '^', t.pos)?;
         }
         Ok(base)
+    }
+    /// The right operand of `^`: optional signs, then a primary (no further `^`).
+    fn parse_power_operand(&mut self) -> Result<Value, ExprError> {
+        let t = self.peek().clone();
+        match t.tok {
+            Tok::Minus | Tok::Plus => {
+                if self.depth >= MAX_EXPR_DEPTH {
+                    return err("expression is nested too deeply", t.pos);
+                }
+                self.next();
+                self.depth += 1;
+                let v = self.parse_power_operand();
+                self.depth -= 1;
+                match (v?, t.tok) {
+                    (v, Tok::Plus) => Ok(v),
+                    (Value::Scalar(x), _) => Ok(Value::Scalar(-x)),
+                    _ => err("matrix arithmetic is not supported", t.pos),
+                }
+            }
+            _ => self.parse_primary(),
+        }
     }
     fn parse_primary(&mut self) -> Result<Value, ExprError> {
         let mut v = self.parse_primary_atom()?;
@@ -367,11 +404,17 @@ impl Parser<'_> {
                     }
                     self.parse_function_call(s, t.pos)
                 } else if let Some(v) = self.ws.get(s) {
+                    if !all_finite(v) {
+                        self.explicit_nonfinite = true;
+                    }
                     Ok(v.clone())
                 } else {
                     match s.as_str() {
                         "pi" => Ok(Value::Scalar(std::f64::consts::PI)),
-                        "inf" | "Inf" => Ok(Value::Scalar(f64::INFINITY)),
+                        "inf" | "Inf" => {
+                            self.explicit_nonfinite = true;
+                            Ok(Value::Scalar(f64::INFINITY))
+                        }
                         "eps" => Ok(Value::Scalar(f64::EPSILON)),
                         _ => err(format!("unknown identifier '{s}'"), t.pos),
                     }
@@ -528,14 +571,21 @@ fn eval_function(name: &str, args: &[f64], pos: usize) -> Result<Value, ExprErro
         let res = match name {
             "atan2" => a.atan2(b),
             "mod" => {
-                if b == 0.0 {
+                // MATLAB: mod(x, 0) = x and, for finite x, mod(x, ±Inf) = x when x
+                // and the divisor have the same sign (or x is 0).
+                if b == 0.0
+                    || (b.is_infinite() && a.is_finite() && (a == 0.0 || a.signum() == b.signum()))
+                {
                     a
+                } else if b.is_infinite() && a.is_finite() {
+                    b
                 } else {
                     a - (a / b).floor() * b
                 }
             }
             "rem" => {
-                if b == 0.0 {
+                // MATLAB: rem(x, 0) = x and rem(x, ±Inf) = x for finite x.
+                if b == 0.0 || (b.is_infinite() && a.is_finite()) {
                     a
                 } else {
                     a - (a / b).trunc() * b
@@ -563,6 +613,13 @@ fn binop(a: &Value, b: &Value, op: char, pos: usize) -> Result<Value, ExprError>
             _ => x.powf(*y),
         })),
         _ => err("matrix arithmetic is not supported", pos),
+    }
+}
+
+fn all_finite(v: &Value) -> bool {
+    match v {
+        Value::Scalar(x) => x.is_finite(),
+        Value::Matrix(m) => m.data.iter().all(|x| x.is_finite()),
     }
 }
 
@@ -613,13 +670,17 @@ pub fn parse_value_in(src: &str, ws: &Workspace) -> Result<Value, ExprError> {
         bracket_depth: 0,
         paren_depth: 0,
         depth: 0,
+        explicit_nonfinite: false,
     };
     let v = p.parse_expr()?;
     if p.peek().tok != Tok::End {
         return err("unexpected token", p.peek().pos);
     }
     if has_nan(&v) {
-        return err("expression evaluates to NaN", 0);
+        return err("result is not finite: expression evaluates to NaN", 0);
+    }
+    if !p.explicit_nonfinite && !all_finite(&v) {
+        return err("result is not finite", 0);
     }
     Ok(v)
 }
@@ -627,6 +688,37 @@ pub fn parse_value_in(src: &str, ws: &Workspace) -> Result<Value, ExprError> {
 #[cfg(test)]
 #[allow(clippy::approx_constant)] // expected values are written out on purpose
 mod tests {
+    /// #200: MATLAB operator associativity and non-finite numbers.
+    #[test]
+    fn matlab_power_and_finiteness() {
+        use super::parse_value;
+        use super::Value::Scalar;
+        for (src, v) in [
+            ("2^3^2", 64.0),
+            ("-2^2", -4.0),
+            ("2^-1", 0.5),
+            ("2^-1^2", 0.25),
+            ("mod(5, inf)", 5.0),
+            ("rem(5, inf)", 5.0),
+        ] {
+            assert_eq!(parse_value(src), Ok(Scalar(v)), "{src}");
+        }
+        for (src, msg) in [
+            ("1e400", "number is out of range"),
+            ("1e308*10", "result is not finite"),
+            ("0/0", "result is not finite"),
+            ("2^", "unexpected"),
+            ("^2", "unexpected"),
+        ] {
+            let e = parse_value(src).unwrap_err();
+            assert!(e.message.contains(msg), "{src}: {}", e.message);
+        }
+        assert_eq!(parse_value("inf"), Ok(Scalar(f64::INFINITY)));
+        assert_eq!(parse_value("-inf"), Ok(Scalar(f64::NEG_INFINITY)));
+        assert_eq!(parse_value("1/0"), Ok(Scalar(f64::INFINITY)));
+        assert_eq!(parse_value("inf*2"), Ok(Scalar(f64::INFINITY)));
+    }
+
     #[test]
     fn workspace_lookup() {
         let mut ws = crate::workspace::Workspace::new();
@@ -657,7 +749,7 @@ mod tests {
             ("1.", Value::Scalar(1.0)),
             ("2*pi", Value::Scalar(6.283185307179586)),
             ("1/(2*pi)", Value::Scalar(0.15915494309189535)),
-            ("2^3^2", Value::Scalar(512.0)),
+            ("2^3^2", Value::Scalar(64.0)), // left-associative like MATLAB (#200)
             ("-2^2", Value::Scalar(-4.0)),
             ("1 - 2", Value::Scalar(-1.0)),
             ("inf", Value::Scalar(f64::INFINITY)),
