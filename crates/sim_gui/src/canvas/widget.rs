@@ -3,7 +3,8 @@
 use super::controller::{CanvasAction, CanvasController, CanvasEvent, CanvasKey, PointerButton};
 use super::geometry::{block_ports, chevron_dir};
 use super::icons::{paint_frame, paint_icon, subsystem_port_labels};
-use super::route::{all_paths, PathNode};
+use super::route::{all_paths, LinePath, PathNode};
+use super::route_cache::RouteCache;
 use super::view::{Modifiers, ScreenPos, ScreenVec, ViewTransform};
 use crate::theme::diagram_family;
 use egui::{
@@ -31,6 +32,8 @@ pub struct CanvasWidget<'a> {
     pub controller: &'a mut CanvasController,
     /// Last pointer position over the canvas (canvas-local), updated every frame.
     pub hover_pos: &'a mut Option<ScreenPos>,
+    /// Line routes kept between frames, with the model revision that keys them (#216).
+    pub routes: Option<(&'a mut RouteCache, u64)>,
 }
 
 /// egui modifiers → canvas modifiers (`ctrl` = Ctrl, or Cmd on macOS).
@@ -246,7 +249,13 @@ impl<'a> CanvasWidget<'a> {
         }
         *self.hover_pos = hover.map(|h| ScreenPos::new(h.x - origin.x, h.y - origin.y));
         if let Some(sys) = self.model.system(self.path) {
-            paint(&painter, rect, sys, self.controller);
+            match self.routes {
+                Some((cache, revision)) => {
+                    let routes = cache.routes(revision, self.path, sys);
+                    paint_with_routes(&painter, rect, sys, self.controller, Some(routes));
+                }
+                None => paint(&painter, rect, sys, self.controller),
+            }
         }
         actions
     }
@@ -254,6 +263,18 @@ impl<'a> CanvasWidget<'a> {
 
 /// Paints the system (background, lines, blocks, ports, previews).
 pub fn paint(painter: &egui::Painter, rect: Rect, sys: &System, c: &CanvasController) {
+    paint_with_routes(painter, rect, sys, c, None);
+}
+
+/// Like [`paint`], drawing lines along `routes` (the routes of `sys`, e.g. from a
+/// [`RouteCache`]) instead of routing every line again.
+pub fn paint_with_routes(
+    painter: &egui::Painter,
+    rect: Rect,
+    sys: &System,
+    c: &CanvasController,
+    routes: Option<&[LinePath]>,
+) {
     let origin = rect.min;
     let view = c.view;
     let z = view.zoom;
@@ -280,7 +301,17 @@ pub fn paint(painter: &egui::Painter, rect: Rect, sys: &System, c: &CanvasContro
         used_out.insert((l.src.block, l.src.port));
         collect_dsts(l.dst, &l.branches, &mut used_in);
     }
-    for lp in all_paths(sys) {
+    // While blocks are dragged the model is unchanged but lines follow the preview,
+    // so the moved copy is routed every frame instead of using the cache.
+    let computed;
+    let routes: &[LinePath] = match routes {
+        Some(r) if preview.drag.is_none() => r,
+        _ => {
+            computed = all_paths(sys);
+            &computed
+        }
+    };
+    for lp in routes {
         let sel = c.selection.lines.contains(&lp.line);
         let stroke = if sel {
             Stroke::new(lw + 1.0, SELECT)

@@ -24,6 +24,7 @@ pub struct SimpylinkApp {
     toolstrip: Toolstrip,
     library_sel: Option<&'static str>,
     hover: Option<ScreenPos>,
+    route_cache: crate::canvas::route_cache::RouteCache,
     canvas_origin: egui::Pos2,
     last_title: String,
     scope_views: BTreeMap<sim_core::ids::BlockId, ScopeView>,
@@ -39,6 +40,7 @@ impl SimpylinkApp {
             toolstrip: Toolstrip::default(),
             library_sel: None,
             hover: None,
+            route_cache: Default::default(),
             canvas_origin: egui::Pos2::ZERO,
             last_title: String::new(),
             scope_views: BTreeMap::new(),
@@ -695,7 +697,14 @@ impl eframe::App for SimpylinkApp {
                     let (response, painter) =
                         ui.allocate_painter(ui.available_size(), egui::Sense::hover());
                     if let Some(sys) = st.doc.model.system(&st.doc.path) {
-                        crate::canvas::widget::paint(&painter, response.rect, sys, &st.canvas);
+                        let routes = self.route_cache.routes(st.revision, &st.doc.path, sys);
+                        crate::canvas::widget::paint_with_routes(
+                            &painter,
+                            response.rect,
+                            sys,
+                            &st.canvas,
+                            Some(routes),
+                        );
                     }
                     return;
                 }
@@ -704,6 +713,7 @@ impl eframe::App for SimpylinkApp {
                     path: &st.doc.path,
                     controller: &mut st.canvas,
                     hover_pos: &mut self.hover,
+                    routes: Some((&mut self.route_cache, st.revision)),
                 }
                 .show(ui);
                 st.handle_actions(actions);
