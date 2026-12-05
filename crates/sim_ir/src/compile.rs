@@ -118,6 +118,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     }
     let conn = build_connectivity(model);
     let (mut signals, sigmap) = allocate_signals(model, &conn);
+    let mut block_width: BTreeMap<BlockId, usize> = BTreeMap::new();
     // signal widths (#161)
     match propagate_widths(&conn, &lowered) {
         Ok(w) => {
@@ -174,18 +175,27 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
                     }
                 }
             }
-            // code generation for vectors lands in #162
-            if let Some(sig) = signals.iter().find(|s| s.width > 1) {
-                match lowered.get(&sig.source.block) {
-                    Some((_, fb)) => diags.push(Diagnostic::error(
+            // Block widths (#162): the output width, or input 1's for sinks.
+            for (sid, (l, fb)) in lowered.iter() {
+                let width = w
+                    .get(&PortRef {
+                        block: *sid,
+                        port: 1,
+                    })
+                    .copied()
+                    .unwrap_or_else(|| input_width(*sid, 1));
+                block_width.insert(*sid, width);
+                let any_vector_input = (1..=conn.counts.get(sid).map_or(0, |c| c.inputs))
+                    .any(|p| input_width(*sid, p) > 1);
+                if (width > 1 || any_vector_input) && !vector_codegen(&l.kind) {
+                    diags.push(Diagnostic::error(
                         E_UNSUPPORTED_FEATURE,
-                        "vector signals are not supported in code generation yet",
-                        Location::block(&fb.path, sig.source.block),
-                    )),
-                    None => diags.push(internal(format!(
-                        "signal source {:?} was not lowered",
-                        sig.source.block
-                    ))),
+                        format!(
+                            "vector signals through '{}' ({}) are not supported in code generation yet",
+                            fb.block.name, fb.block.block_type
+                        ),
+                        Location::block(&fb.path, *sid),
+                    ));
                 }
             }
         }
@@ -281,14 +291,20 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             return fail(diags);
         };
         let k = &l.kind;
-        let nc = k.num_cont_states();
+        // Integrators, delays and holds keep one state per element (#162).
+        let per = if k.state_per_element() {
+            block_width.get(sid).copied().unwrap_or(1)
+        } else {
+            1
+        };
+        let nc = k.num_cont_states() * per;
         // A Zero-Order Hold only keeps a state when its resolved rate is discrete.
         let nd = if matches!(k, IrBlockKind::ZeroOrderHold)
             && !matches!(st, SampleTime::Discrete { .. })
         {
             0
         } else {
-            k.num_disc_states()
+            k.num_disc_states() * per
         };
         if nc > 0 {
             cont.insert(*sid, co..co + nc);
@@ -399,7 +415,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
                     .copied()
             })
             .collect();
-        let st = resolved[sid];
+        let Some(&st) = resolved.get(sid) else {
+            diags.push(internal(format!("block {sid:?} has no sample time")));
+            return fail(diags);
+        };
         blocks.push(IrBlock {
             sid: *sid,
             name: fb.block.name.clone(),
@@ -416,6 +435,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             } else {
                 None
             },
+            width: block_width.get(sid).copied().unwrap_or(1),
         });
     }
     // breakpoints
@@ -582,4 +602,28 @@ fn make_channel_names_unique(logs: &mut [IrLog], diags: &mut Vec<Diagnostic>) {
             ));
         }
     }
+}
+
+/// Block kinds whose generated Python handles NumPy vector signals (#162, #163).
+fn vector_codegen(kind: &IrBlockKind) -> bool {
+    matches!(
+        kind,
+        IrBlockKind::ConstantVector { .. }
+            | IrBlockKind::GainVector { .. }
+            | IrBlockKind::Gain { .. }
+            | IrBlockKind::Sum { .. }
+            | IrBlockKind::Product { .. }
+            | IrBlockKind::Bias { .. }
+            | IrBlockKind::Abs
+            | IrBlockKind::Saturate { .. }
+            | IrBlockKind::Switch { .. }
+            | IrBlockKind::Integrator { .. }
+            | IrBlockKind::UnitDelay { .. }
+            | IrBlockKind::DiscreteIntegrator { .. }
+            | IrBlockKind::Mux { .. }
+            | IrBlockKind::Demux { .. }
+            | IrBlockKind::Scope
+            | IrBlockKind::Outport { .. }
+            | IrBlockKind::Terminator
+    )
 }

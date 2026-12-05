@@ -27,7 +27,7 @@ pub fn propagate_widths(
             continue;
         }
         for port in 1..=c.outputs {
-            widths.insert(PortRef { block: *sid, port }, 1);
+            widths.insert(PortRef { block: *sid, port }, l.kind.initial_width());
         }
     }
     // Inputs that are not connected count as width 1; widths still unknown are skipped.
@@ -171,15 +171,34 @@ fn out_widths(
             k.max(w1)
         }
         IrBlockKind::Sum { .. } | IrBlockKind::Product { .. } if ins.len() == 1 => 1,
+        IrBlockKind::MinMax { .. } if ins.len() == 1 => 1,
         IrBlockKind::Sum { .. }
         | IrBlockKind::Product { .. }
         | IrBlockKind::Bias { .. }
         | IrBlockKind::Abs
         | IrBlockKind::Saturate { .. }
-        | IrBlockKind::Switch { .. } => element_wise(name, ins)?,
+        | IrBlockKind::Switch { .. }
+        | IrBlockKind::MinMax { .. }
+        | IrBlockKind::Relational { .. }
+        | IrBlockKind::Logic { .. }
+        | IrBlockKind::MathFn { .. }
+        | IrBlockKind::Trig { .. }
+        | IrBlockKind::Sqrt { .. }
+        | IrBlockKind::Signum
+        | IrBlockKind::DeadZone { .. } => element_wise(name, ins)?,
         IrBlockKind::Integrator { .. }
         | IrBlockKind::UnitDelay { .. }
-        | IrBlockKind::DiscreteIntegrator { .. } => ins.first().copied().unwrap_or(1),
+        | IrBlockKind::DiscreteIntegrator { .. } => {
+            let n = kind.initial_width();
+            let w1 = ins.first().copied().unwrap_or(1);
+            if n != 1 && w1 != 1 && n != w1 {
+                return Err(format!(
+                    "'{name}' initial condition has {n} elements but the input has width {w1}"
+                ));
+            }
+            n.max(w1)
+        }
+        IrBlockKind::ZeroOrderHold => ins.first().copied().unwrap_or(1),
         IrBlockKind::Mux { .. } => ins.iter().sum(),
         IrBlockKind::Demux { widths } => {
             let w1 = ins.first().copied().unwrap_or(1);

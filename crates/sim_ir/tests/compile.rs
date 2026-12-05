@@ -90,6 +90,7 @@ fn step_gain_scope_ir_exact() {
                     cont_state: None,
                     disc_state: None,
                     rate_index: None,
+                    width: 1,
                 },
                 IrBlock {
                     sid: BlockId(2),
@@ -103,6 +104,7 @@ fn step_gain_scope_ir_exact() {
                     cont_state: None,
                     disc_state: None,
                     rate_index: None,
+                    width: 1,
                 },
                 IrBlock {
                     sid: BlockId(3),
@@ -116,6 +118,7 @@ fn step_gain_scope_ir_exact() {
                     cont_state: None,
                     disc_state: None,
                     rate_index: None,
+                    width: 1,
                 },
             ],
             signals: vec![

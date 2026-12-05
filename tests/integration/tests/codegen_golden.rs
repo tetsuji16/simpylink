@@ -26,6 +26,7 @@ fn goldens() {
         "accumulator",
         "gain_constant",
         "gain_variable",
+        "vector_gain_integrator",
     ] {
         let expected =
             std::fs::read_to_string(fixtures_dir().join("expected").join(format!("{name}.py")))

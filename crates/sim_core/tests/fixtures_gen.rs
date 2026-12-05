@@ -178,6 +178,25 @@ pub fn fixtures() -> Vec<Model> {
         ],
         vec![ln(1, (1, 1), (2, 1)), ln(2, (2, 1), (3, 1))],
     ));
+    // Constant [1 2 3] -> Gain 2 -> Integrator -> Scope (#162)
+    v.push(model(
+        "vector_gain_integrator",
+        1.0,
+        0.5,
+        1e-6,
+        1e-9,
+        vec![
+            c(1, "Constant", "[1 2 3]", 50.0),
+            blk(2, "Gain", "Gain", 130.0, 50.0, &[("Gain", "2")]),
+            blk(3, "Integrator", "Integrator", 210.0, 49.0, &[]),
+            scope(4, 290.0),
+        ],
+        vec![
+            ln(1, (1, 1), (2, 1)),
+            ln(2, (2, 1), (3, 1)),
+            ln(3, (3, 1), (4, 1)),
+        ],
+    ));
     v.push(model(
         "first_order_lag",
         1.0,

@@ -80,6 +80,8 @@ pub struct IrBlock {
     pub cont_state: Option<std::ops::Range<usize>>,
     pub disc_state: Option<std::ops::Range<usize>>,
     pub rate_index: Option<usize>,
+    /// Width of the output signal (of input 1 for blocks without outputs), #162.
+    pub width: usize,
 }
 
 /// Block semantics.
@@ -172,6 +174,8 @@ pub enum IrBlockKind {
     },
     Integrator {
         x0: f64,
+        /// Per-element initial condition when it has two or more elements (#162).
+        x0_vec: Option<Vec<f64>>,
     },
     TransferFcn {
         a: Matrix,
@@ -188,12 +192,16 @@ pub enum IrBlockKind {
     },
     UnitDelay {
         x0: f64,
+        /// Per-element initial condition when it has two or more elements (#162).
+        x0_vec: Option<Vec<f64>>,
     },
     /// Sample the input at the sample time and hold it (#166).
     ZeroOrderHold,
     DiscreteIntegrator {
         gain: f64,
         x0: f64,
+        /// Per-element initial condition when it has two or more elements (#162).
+        x0_vec: Option<Vec<f64>>,
     },
     Pid {
         p: f64,
@@ -251,6 +259,25 @@ impl IrBlockKind {
             | IrBlockKind::Outport { .. }
             | IrBlockKind::ZeroOrderHold => true,
         }
+    }
+    /// Number of elements of a vector initial condition (1 for a scalar or none).
+    pub fn initial_width(&self) -> usize {
+        match self {
+            IrBlockKind::Integrator { x0_vec, .. }
+            | IrBlockKind::UnitDelay { x0_vec, .. }
+            | IrBlockKind::DiscreteIntegrator { x0_vec, .. } => x0_vec.as_ref().map_or(1, Vec::len),
+            _ => 1,
+        }
+    }
+    /// True for blocks whose state count equals their signal width (#162).
+    pub fn state_per_element(&self) -> bool {
+        matches!(
+            self,
+            IrBlockKind::Integrator { .. }
+                | IrBlockKind::UnitDelay { .. }
+                | IrBlockKind::DiscreteIntegrator { .. }
+                | IrBlockKind::ZeroOrderHold
+        )
     }
     /// Number of continuous states.
     pub fn num_cont_states(&self) -> usize {

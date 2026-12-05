@@ -10,9 +10,23 @@ type R<T> = Result<T, CodegenError>;
 
 struct Ctx<'a> {
     names: BTreeMap<SignalId, &'a str>,
+    widths: BTreeMap<SignalId, usize>,
 }
 
 impl Ctx<'_> {
+    /// Width of input `i` (1 when unconnected).
+    fn in_w(&self, b: &IrBlock, i: usize) -> usize {
+        b.inputs
+            .get(i)
+            .copied()
+            .flatten()
+            .and_then(|s| self.widths.get(&s).copied())
+            .unwrap_or(1)
+    }
+    /// True when the block's output or any input is a vector (#162).
+    fn is_vector(&self, b: &IrBlock) -> bool {
+        b.width > 1 || (0..b.inputs.len()).any(|i| self.in_w(b, i) > 1)
+    }
     /// Input variable (or 0.0) inside compute_outputs.
     fn u(&self, b: &IrBlock, i: usize) -> String {
         b.inputs
@@ -43,6 +57,8 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
     let mut items: Vec<(&str, String)> = vec![];
     match &b.kind {
         IrBlockKind::Constant { value } => items.push(("VALUE", py_float(*value)?)),
+        IrBlockKind::ConstantVector { values } => items.push(("VALUE", py_vector(values)?)),
+        IrBlockKind::GainVector { gains } => items.push(("GAIN", py_vector(gains)?)),
         IrBlockKind::Step {
             time,
             before,
@@ -63,7 +79,9 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
             items.push(("LOWER_VALUE", py_float(*lower)?));
             items.push(("UPPER_VALUE", py_float(*upper)?));
         }
-        IrBlockKind::Integrator { x0 } => items.push(("INITIAL_CONDITION", py_float(*x0)?)),
+        IrBlockKind::Integrator { x0, x0_vec } => {
+            items.push(("INITIAL_CONDITION", initial_condition(*x0, x0_vec)?))
+        }
         IrBlockKind::TransferFcn { a, b: bv, c, d } => {
             if a.rows > 0 {
                 items.push(("A", py_matrix(a)?));
@@ -81,13 +99,13 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
             items.push(("D", py_float(*d)?));
             items.push(("X0", py_vector(x0)?));
         }
-        IrBlockKind::UnitDelay { x0 } => {
-            items.push(("INITIAL_CONDITION", py_float(*x0)?));
+        IrBlockKind::UnitDelay { x0, x0_vec } => {
+            items.push(("INITIAL_CONDITION", initial_condition(*x0, x0_vec)?));
             items.push(("SAMPLE_TIME", period(b)?));
         }
-        IrBlockKind::DiscreteIntegrator { gain, x0 } => {
+        IrBlockKind::DiscreteIntegrator { gain, x0, x0_vec } => {
             items.push(("GAIN_VALUE", py_float(*gain)?));
-            items.push(("INITIAL_CONDITION", py_float(*x0)?));
+            items.push(("INITIAL_CONDITION", initial_condition(*x0, x0_vec)?));
             items.push(("SAMPLE_TIME", period(b)?));
         }
         IrBlockKind::Pid { p, i, d, n } => {
@@ -125,6 +143,75 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
     Ok(())
 }
 
+/// A scalar initial condition as a float, a vector one as an array (#162).
+fn initial_condition(x0: f64, x0_vec: &Option<Vec<f64>>) -> R<String> {
+    match x0_vec {
+        Some(v) => py_vector(v),
+        None => py_float(x0),
+    }
+}
+
+/// Initial state entries of an element-wise state block (#162).
+fn initial_entries(b: &IrBlock, vb: &str) -> Vec<String> {
+    if b.kind.initial_width() > 1 {
+        vec![format!("*{vb}_INITIAL_CONDITION")]
+    } else {
+        std::iter::repeat_n(format!("{vb}_INITIAL_CONDITION"), b.width.max(1)).collect()
+    }
+}
+
+/// Output expression for a block with vector signals (#162), or none when the
+/// scalar expression already works element-wise through NumPy broadcasting.
+fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
+    let vb = b.var_base.to_uppercase();
+    let unsupported = || CodegenError::UnsupportedBlock {
+        name: b.name.clone(),
+        block_type: b.block_type.clone(),
+    };
+    let slice = |r: &Option<std::ops::Range<usize>>, arr: &str| -> R<String> {
+        r.as_ref()
+            .map(|r| format!("{arr}[{}:{}].copy()", r.start, r.end))
+            .ok_or_else(|| CodegenError::Internal(format!("'{}' has no state", b.name)))
+    };
+    Ok(match &b.kind {
+        IrBlockKind::ConstantVector { .. } => Some(format!("{vb}_VALUE")),
+        IrBlockKind::GainVector { .. } => Some(format!("{vb}_GAIN * {}", c.u(b, 0))),
+        IrBlockKind::Gain { .. } | IrBlockKind::Bias { .. } => None,
+        IrBlockKind::Sum { signs } if signs.len() == 1 => {
+            let s = format!("float(np.sum({}))", c.u(b, 0));
+            Some(if signs[0] > 0 { s } else { format!("-{s}") })
+        }
+        IrBlockKind::Product { ops } if ops.len() == 1 => {
+            let s = format!("float(np.prod({}))", c.u(b, 0));
+            Some(if ops[0] == '*' {
+                s
+            } else {
+                format!("1.0 / {s}")
+            })
+        }
+        IrBlockKind::Sum { .. } | IrBlockKind::Product { .. } => None,
+        IrBlockKind::Abs => Some(format!("np.abs({})", c.u(b, 0))),
+        IrBlockKind::Saturate { .. } => Some(format!(
+            "np.clip({}, {vb}_LOWER_LIMIT, {vb}_UPPER_LIMIT)",
+            c.u(b, 0)
+        )),
+        IrBlockKind::Switch { criteria, .. } => {
+            let cond = match criteria {
+                0 => format!("{} >= {vb}_THRESHOLD", c.u(b, 1)),
+                1 => format!("{} > {vb}_THRESHOLD", c.u(b, 1)),
+                _ => format!("{} != 0.0", c.u(b, 1)),
+            };
+            Some(format!("np.where({cond}, {}, {})", c.u(b, 0), c.u(b, 2)))
+        }
+        IrBlockKind::Integrator { .. } => Some(slice(&b.cont_state, "x")?),
+        IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => {
+            Some(slice(&b.disc_state, "d")?)
+        }
+        IrBlockKind::Scope | IrBlockKind::Terminator | IrBlockKind::Outport { .. } => None,
+        _ => return Err(unsupported()),
+    })
+}
+
 fn period(b: &IrBlock) -> R<String> {
     match b.sample_time {
         sim_ir::SampleTime::Discrete { period, .. } => py_float(period),
@@ -133,8 +220,12 @@ fn period(b: &IrBlock) -> R<String> {
 }
 
 /// Builds a block's Python output expression, or none for blocks without outputs.
-/// Builds the scalar output expression, or no expression for state-only blocks.
 fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
+    if c.is_vector(b) {
+        if let Some(e) = vector_expr(c, b)? {
+            return Ok(Some(e));
+        }
+    }
     let vb = b.var_base.to_uppercase();
     let s0 = b.cont_state.as_ref().map(|r| r.start).unwrap_or(0);
     let range = b
@@ -308,7 +399,7 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         IrBlockKind::Scope | IrBlockKind::Terminator | IrBlockKind::Outport { .. } => {
             return Ok(None)
         }
-        // Vector code generation lands in #162.
+        // Vector constants and gains are handled by `vector_expr`; Mux/Demux land in #163.
         IrBlockKind::ConstantVector { .. }
         | IrBlockKind::GainVector { .. }
         | IrBlockKind::Mux { .. }
@@ -380,7 +471,8 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         .map(|s| (s.id, s.var_name.as_str()))
         .collect();
     check_signals_declared(ir, &names)?;
-    let c = Ctx { names };
+    let widths: BTreeMap<SignalId, usize> = ir.signals.iter().map(|s| (s.id, s.width)).collect();
+    let c = Ctx { names, widths };
     let file_name = script_file_name(&ir.model_name);
     let bar = format!("# {}", "-".repeat(75));
     let mut w = PyWriter::new();
@@ -470,14 +562,14 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     for b in &sorted {
         let vb = b.var_base.to_uppercase();
         match &b.kind {
-            IrBlockKind::Integrator { .. } => x0.push(format!("{vb}_INITIAL_CONDITION")),
+            IrBlockKind::Integrator { .. } => x0.extend(initial_entries(b, &vb)),
             IrBlockKind::TransferFcn { a, .. } => {
                 x0.extend(std::iter::repeat_n("0.0".to_string(), a.rows))
             }
             IrBlockKind::StateSpace { a, .. } if a.rows > 0 => x0.push(format!("*{vb}_X0")),
             IrBlockKind::Pid { .. } => x0.extend(["0.0".to_string(), "0.0".to_string()]),
             IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => {
-                d0.push(format!("{vb}_INITIAL_CONDITION"))
+                d0.extend(initial_entries(b, &vb))
             }
             IrBlockKind::ZeroOrderHold if b.disc_state.is_some() => d0.push("0.0".to_string()),
             _ => {}
@@ -580,6 +672,9 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         let Some(r) = &b.cont_state else { continue };
         w.line(&format!("# {} (SID {})", py_comment(&b.name), b.sid.0));
         match &b.kind {
+            IrBlockKind::Integrator { .. } if r.len() > 1 => {
+                w.line(&format!("dx[{}:{}] = {}", r.start, r.end, c.uy(b, 0)))
+            }
             IrBlockKind::Integrator { .. } => w.line(&format!("dx[{}] = {}", r.start, c.uy(b, 0))),
             IrBlockKind::TransferFcn { .. } | IrBlockKind::StateSpace { .. } => w.line(&format!(
                 "dx[{0}:{1}] = {vb}_A @ x[{0}:{1}] + {vb}_B * {2}",
@@ -619,14 +714,17 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
             py_comment(&b.name),
             b.sid.0
         ));
+        // Element-wise states use a slice (#162); a single state keeps `d[i]`.
+        let ix = if r.len() > 1 {
+            format!("{}:{}", r.start, r.end)
+        } else {
+            r.start.to_string()
+        };
         match &b.kind {
-            IrBlockKind::UnitDelay { .. } => {
-                w.line(&format!("d_next[{}] = {}", r.start, c.uy(b, 0)))
-            }
+            IrBlockKind::UnitDelay { .. } => w.line(&format!("d_next[{ix}] = {}", c.uy(b, 0))),
             IrBlockKind::ZeroOrderHold => w.line(&format!("d_next[{}] = {}", r.start, c.uy(b, 0))),
             IrBlockKind::DiscreteIntegrator { .. } => w.line(&format!(
-                "d_next[{0}] = d[{0}] + {vb}_GAIN_VALUE * {vb}_SAMPLE_TIME * {1}",
-                r.start,
+                "d_next[{ix}] = d[{ix}] + {vb}_GAIN_VALUE * {vb}_SAMPLE_TIME * {}",
                 c.uy(b, 0)
             )),
             _ => {}
@@ -650,7 +748,12 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
                     let n = c.names.get(&s).ok_or_else(|| {
                         CodegenError::Internal(format!("signal {s:?} is not declared"))
                     })?;
-                    w.line(&format!("    y[\"{n}\"],"));
+                    if c.widths.get(&s).copied().unwrap_or(1) > 1 {
+                        // Only the first element until #164 logs every element.
+                        w.line(&format!("    float(np.atleast_1d(y[\"{n}\"])[0]),"));
+                    } else {
+                        w.line(&format!("    y[\"{n}\"],"));
+                    }
                 }
                 None => w.line("    0.0,"),
             }

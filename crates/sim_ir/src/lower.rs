@@ -42,6 +42,21 @@ struct L<'a> {
 }
 
 impl L<'_> {
+    /// `InitialCondition` as (first element, all elements when there are two or more).
+    fn initial_condition(&self) -> Result<(f64, Option<Vec<f64>>), Diagnostic> {
+        let v = parse_value_in(self.raw("InitialCondition")?, self.ws)
+            .map_err(|e| self.eval_err("InitialCondition", e))?;
+        if let Some(s) = v.as_scalar() {
+            if !s.is_finite() {
+                return Err(self.domain("InitialCondition must be finite"));
+            }
+            return Ok((s, None));
+        }
+        match v.as_vector() {
+            Some(xs) if !xs.is_empty() && xs.iter().all(|x| x.is_finite()) => Ok((xs[0], Some(xs))),
+            _ => Err(self.domain("InitialCondition must be a finite scalar or vector")),
+        }
+    }
     fn raw(&self, name: &str) -> Result<&str, Diagnostic> {
         self.b.params.get(name).map(String::as_str).ok_or_else(|| {
             Diagnostic::error(
@@ -347,8 +362,9 @@ pub fn lower_block_in(
             return Err(l.unsupported("root-level Inport (external inputs) is not supported yet"));
         }
         "Integrator" => (
-            IrBlockKind::Integrator {
-                x0: l.scalar("InitialCondition")?,
+            {
+                let (x0, x0_vec) = l.initial_condition()?;
+                IrBlockKind::Integrator { x0, x0_vec }
             },
             cont,
         ),
@@ -394,8 +410,9 @@ pub fn lower_block_in(
             )
         }
         "UnitDelay" => (
-            IrBlockKind::UnitDelay {
-                x0: l.scalar("InitialCondition")?,
+            {
+                let (x0, x0_vec) = l.initial_condition()?;
+                IrBlockKind::UnitDelay { x0, x0_vec }
             },
             l.st()?,
         ),
@@ -404,9 +421,13 @@ pub fn lower_block_in(
                 return Err(l.unsupported("only 'Integration: Forward Euler' is supported yet"));
             }
             (
-                IrBlockKind::DiscreteIntegrator {
-                    gain: l.scalar("gainval")?,
-                    x0: l.scalar("InitialCondition")?,
+                {
+                    let (x0, x0_vec) = l.initial_condition()?;
+                    IrBlockKind::DiscreteIntegrator {
+                        gain: l.scalar("gainval")?,
+                        x0,
+                        x0_vec,
+                    }
                 },
                 l.st()?,
             )
