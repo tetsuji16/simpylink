@@ -11,4 +11,6 @@ sim_ir.workspace = true
 sim_codegen_py.workspace = true
 sim_runner.workspace = true
 sim_slx.workspace = true
+sim_gui.workspace = true
+egui.workspace = true
 tempfile.workspace = true
