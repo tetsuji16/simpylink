@@ -3068,8 +3068,10 @@ dependencies = [
 name = "sim_integration"
 version = "0.3.0"
 dependencies = [
+ "egui",
  "sim_codegen_py",
  "sim_core",
+ "sim_gui",
  "sim_ir",
  "sim_runner",
  "sim_slx",
