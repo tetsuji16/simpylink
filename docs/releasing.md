@@ -29,7 +29,8 @@ Releases are built by `.github/workflows/release.yml` (#180).
      `about.hbs`; the accepted licenses mirror `deny.toml`);
    - builds `simpylink` with `cargo build --release -p sim_app --locked` on four runners;
    - packs the binary with `README.md`, `LICENSE` and `THIRD_PARTY_LICENSES.html`;
-   - runs `simpylink check-python` from the unpacked Linux archive;
+   - checks that the Linux binary needs glibc 2.35 or older, then runs
+     `simpylink check-python` and a simulation from the unpacked Linux archive;
    - creates the GitHub Release with all archives and `SHA256SUMS`. A tag with a
      `-` (for example `v0.4.0-rc.1`) is marked as a pre-release.
 
@@ -37,10 +38,15 @@ Releases are built by `.github/workflows/release.yml` (#180).
 
 | Runner | Target | File |
 |---|---|---|
-| ubuntu-latest | x86_64-unknown-linux-gnu | `simpylink-vX.Y.Z-x86_64-linux.tar.gz` |
+| ubuntu-22.04 | x86_64-unknown-linux-gnu | `simpylink-vX.Y.Z-x86_64-linux.tar.gz` |
 | windows-latest | x86_64-pc-windows-msvc | `simpylink-vX.Y.Z-x86_64-windows.zip` |
 | macos-latest | aarch64-apple-darwin | `simpylink-vX.Y.Z-aarch64-macos.tar.gz` |
 | macos-15-intel | x86_64-apple-darwin | `simpylink-vX.Y.Z-x86_64-macos.tar.gz` |
+
+The Linux archive is built on `ubuntu-22.04`, not `ubuntu-latest`: a binary
+built on Ubuntu 26.04 needs glibc 2.43 and does not start on Ubuntu 24.04 or
+Debian 12/13 (this happened to the 0.4.0 Linux archive). The Windows binary links
+the C runtime statically, so the Visual C++ Redistributable is not needed.
 
 The issue asked for `macos-13`; GitHub retired that image in December 2025, so its
 successor `macos-15-intel` builds the Intel macOS archive.
