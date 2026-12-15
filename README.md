@@ -4,6 +4,8 @@
 
 An open-source block-diagram simulator that aims to follow Simulink R2026b editing behaviour. You draw a model with Simulink-like mouse and keyboard operations; simpylink generates a plain, readable, standalone Python script (NumPy + SciPy) behind the scenes, runs it in a separate process when you press **Run**, and plots the result in a Scope window.
 
+**[紹介ページと使い方 / Website and guide](https://o-server.main.jp/simpylink/)**
+
 > **Status: v0.2 — core implemented, polishing in progress.** The model, IR, Python code generation/runner, canvas editing and the GUI shell work end to end (see PR [#105](https://github.com/tetsuji16/simpylink/pull/105)). Remaining work is tracked issue by issue. Compatibility with Simulink R2026b has **not** been verified yet.
 
 ## ダウンロード（Download）
@@ -119,6 +121,12 @@ M1 と M2 は並列に進められます。
 
 - Rust stable（1.95 以上）
 - Python 3.10 以上と `numpy>=1.26`, `scipy>=1.11`（`python -m pip install -r python/requirements.txt`）
+
+## More from the author / 作者のほかの公開物
+
+The author's other free tools and open-source software are collected at [御サーバー (o-server.main.jp)](https://o-server.main.jp/), including [Markda](https://o-server.main.jp/markda/) (a source-preserving Markdown editor for VS Code), [Omola](https://o-server.main.jp/omola/) (a Modelica workbench on OpenModelica), [avese](https://o-server.main.jp/avese/) (3D data plots), and [microProject](https://o-server.main.jp/micro-project/) (a Gantt-chart project planner).
+
+作者が無料で公開しているツールとオープンソースソフトは [御サーバー](https://o-server.main.jp/) にまとめています。
 
 ## License
 
