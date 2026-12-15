@@ -6,7 +6,7 @@ An open-source block-diagram simulator that aims to follow Simulink R2026b editi
 
 **[紹介ページと使い方 / Website and guide](https://o-server.main.jp/simpylink/)**
 
-> **Status: v0.2 — core implemented, polishing in progress.** The model, IR, Python code generation/runner, canvas editing and the GUI shell work end to end (see PR [#105](https://github.com/tetsuji16/simpylink/pull/105)). Remaining work is tracked issue by issue. Compatibility with Simulink R2026b has **not** been verified yet.
+> **Status: v0.4.0.** Editing, Python code generation and simulation work end to end on Linux, Windows and macOS, with ready-made archives on [GitHub Releases](https://github.com/tetsuji16/simpylink/releases). Vector signals, subsystems, multirate models, model variables, zero-crossing detection, SLX import/export and an MCP server are included. Remaining work is tracked issue by issue (see [CHANGELOG.md](CHANGELOG.md)). Compatibility with Simulink R2026b has **not** been verified yet.
 
 ## ダウンロード（Download）
 

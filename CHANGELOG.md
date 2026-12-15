@@ -5,6 +5,12 @@ All notable changes to simpylink are listed here. Versions follow the
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-15
+
+First release published on GitHub Releases, with archives for Linux, Windows and
+macOS (Intel and Apple silicon). Python 3.10+ with NumPy and SciPy is still
+installed separately.
+
 ### Added
 - `simpylink mcp`: a Model Context Protocol server over stdio with tools to list
   blocks, validate, generate Python, simulate, and import or export SLX (#231).
@@ -16,12 +22,17 @@ All notable changes to simpylink are listed here. Versions follow the
 
 ### Changed
 - Every public item has a doc comment and `missing_docs` is checked (#211).
+- The release workflow also builds the four archives on pull requests that change
+  the version, the dependencies or the workflow; it publishes only from a tag.
+
+### Security
+- serde_json updated to 1.0.157 for RUSTSEC-2026-0649, -0650 and -0659; yanked
+  serde and owned_ttf_parser versions replaced (#240).
 
 ## 0.3.0 - 2026-12-05
 
-First tagged release. Archives for Linux, Windows and macOS (Intel and Apple
-silicon) are built by the release workflow; Python 3.10+ with NumPy and SciPy is
-still installed separately.
+Version set in `Cargo.toml`; it was not tagged and no archives were published.
+Everything listed here is included in 0.4.0.
 
 ### Added
 - Model variables: parameters and sample times may use variables (#155); the
