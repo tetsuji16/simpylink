@@ -791,6 +791,8 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::Integrator { .. }
             | IrBlockKind::UnitDelay { .. }
             | IrBlockKind::DiscreteIntegrator { .. }
+            | IrBlockKind::Relay { .. }
+            | IrBlockKind::TransportDelay { .. }
             | IrBlockKind::Mux { .. }
             | IrBlockKind::Demux { .. }
             | IrBlockKind::Scope

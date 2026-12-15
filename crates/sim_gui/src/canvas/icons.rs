@@ -380,6 +380,22 @@ pub fn paint_icon(painter: &egui::Painter, r: Rect, b: &Block, zoom: f32, input_
                 stroke,
             ));
         }
+        "Relay" => {
+            let axis = Stroke::new(stroke.width * 0.6, Color32::GRAY);
+            painter.line_segment([at(0.15, 0.5), at(0.85, 0.5)], axis);
+            painter.line_segment([at(0.5, 0.15), at(0.5, 0.85)], axis);
+            painter.add(Shape::line(
+                vec![
+                    at(0.15, 0.72),
+                    at(0.62, 0.72),
+                    at(0.62, 0.28),
+                    at(0.85, 0.28),
+                ],
+                stroke,
+            ));
+            painter.line_segment([at(0.38, 0.28), at(0.62, 0.28)], stroke);
+            painter.line_segment([at(0.38, 0.28), at(0.38, 0.72)], stroke);
+        }
         "Switch" => {
             let ports = input_ports;
             if ports.len() == 3 {

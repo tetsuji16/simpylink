@@ -8,6 +8,11 @@ All notable changes to simpylink are listed here. Versions follow the
 ### Added
 - `simpylink mcp`: a Model Context Protocol server over stdio with tools to list
   blocks, validate, generate Python, simulate, and import or export SLX (#231).
+- Relay block (Discontinuities) with hysteresis between OnSwitchValue and
+  OffSwitchValue; the mode changes only at major time steps (#236).
+- Transport Delay block (Continuous): the input is recorded at major time steps
+  and interpolated linearly, so it works with variable-step solvers (#237).
+- A performance benchmark for code generation and simulation (#102).
 
 ### Changed
 - Every public item has a doc comment and `missing_docs` is checked (#211).

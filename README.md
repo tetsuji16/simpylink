@@ -108,6 +108,8 @@ M1 と M2 は並列に進められます。
 |---|---|---|---|---|
 | ベクトル信号（[#162](https://github.com/tetsuji16/simpylink/issues/162)） | 部分 | 部分（R2026b 未検証） | 部分 | 要素ごとの Gain/Sum/Product/Bias/Abs/Saturation/Switch と Integrator/Unit Delay/Discrete-Time Integrator のみ |
 | Mux / Demux（[#163](https://github.com/tetsuji16/simpylink/issues/163)） | 部分 | 部分（R2026b 未検証） | 部分 | バス（Bus Creator / Bus Selector）は未対応 |
+| Relay（[#236](https://github.com/tetsuji16/simpylink/issues/236)） | 部分 | 部分（R2026b 未検証） | 未検証 | 主時間ステップでのみ切り替わる。ゼロクロッシング検出は未対応 |
+| Transport Delay（[#237](https://github.com/tetsuji16/simpylink/issues/237)） | 部分 | 部分（R2026b 未検証） | 未検証 | 主時間ステップの入力履歴を線形補間。Buffer size・Pade order・直達の設定は未対応 |
 
 ## 開発の進め方
 

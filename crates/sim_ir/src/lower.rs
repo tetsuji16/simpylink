@@ -290,6 +290,33 @@ pub fn lower_block_in(
             }
             (IrBlockKind::DeadZone { lower, upper }, l.st()?)
         }
+        "Relay" => {
+            let on_switch = l.scalar("OnSwitchValue")?;
+            let off_switch = l.scalar("OffSwitchValue")?;
+            let on_output = l.scalar("OnOutputValue")?;
+            let off_output = l.scalar("OffOutputValue")?;
+            if [on_switch, off_switch, on_output, off_output]
+                .iter()
+                .any(|v| v.is_nan())
+            {
+                return Err(l.domain("switch points and outputs must not be NaN"));
+            }
+            if !(on_output.is_finite() && off_output.is_finite()) {
+                return Err(l.domain("outputs when on and off must be finite"));
+            }
+            if on_switch < off_switch {
+                return Err(l.domain("switch on point must not be less than switch off point"));
+            }
+            (
+                IrBlockKind::Relay {
+                    on_switch,
+                    off_switch,
+                    on_output,
+                    off_output,
+                },
+                l.st()?,
+            )
+        }
         "RelationalOperator" => {
             let op = match l.text("Operator")? {
                 "==" => RelOp::Eq,
@@ -475,6 +502,26 @@ pub fn lower_block_in(
             },
             cont,
         ),
+        "TransportDelay" => {
+            let delay = l.scalar("DelayTime")?;
+            if !(delay.is_finite() && delay >= 0.0) {
+                return Err(l.domain("time delay must be a non-negative finite number"));
+            }
+            let items = l.elements("InitialOutput")?;
+            if items.iter().any(|v| !v.is_finite()) {
+                return Err(l.domain("initial output must be finite"));
+            }
+            let initial = items[0];
+            let initial_vec = (items.len() > 1).then_some(items);
+            (
+                IrBlockKind::TransportDelay {
+                    delay,
+                    initial,
+                    initial_vec,
+                },
+                cont,
+            )
+        }
         "TransferFcn" => {
             let (a, b, c, d) = tf_to_ss(&l.vector("Numerator")?, &l.vector("Denominator")?)
                 .map_err(|e| l.domain(e))?;
