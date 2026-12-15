@@ -9,9 +9,10 @@ Releases are built by `.github/workflows/release.yml` (#180).
 2. Merge the change into `main`.
 3. `.github/workflows/tag-release.yml` runs on every push to `main`. When the tag
    `v` + the `Cargo.toml` version does not exist yet, it creates it as an annotated
-   tag on the first commit of `main`'s first-parent history that has that version
-   (the merge of step 2), pushes it, and calls `release.yml` for it. When the tag
-   exists it does nothing. It can also be started by hand from the Actions tab.
+   tag on the current tip of `main` (normally the merge of step 2), pushes it, and
+   calls `release.yml` for it. When the tag exists it does nothing. It can also be
+   started by hand from the Actions tab. The tag cannot go on an older commit:
+   `GITHUB_TOKEN` may not push a ref whose workflow files differ from `main`.
 
    A tag pushed with `GITHUB_TOKEN` does not start other workflows, which is why
    `tag-release.yml` calls `release.yml` itself (`workflow_call`). Pushing a tag by
