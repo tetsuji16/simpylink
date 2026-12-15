@@ -10,8 +10,8 @@ Releases are built by `.github/workflows/release.yml` (#180).
 3. Tag the merge commit and push the tag:
 
    ```bash
-   git tag -a v0.3.0 -m "simpylink v0.3.0"
-   git push origin v0.3.0
+   git tag -a v0.4.0 -m "simpylink v0.4.0"
+   git push origin v0.4.0
    ```
 
 4. The `release` workflow then:
@@ -22,7 +22,7 @@ Releases are built by `.github/workflows/release.yml` (#180).
    - packs the binary with `README.md`, `LICENSE` and `THIRD_PARTY_LICENSES.html`;
    - runs `simpylink check-python` from the unpacked Linux archive;
    - creates the GitHub Release with all archives and `SHA256SUMS`. A tag with a
-     `-` (for example `v0.3.0-rc.1`) is marked as a pre-release.
+     `-` (for example `v0.4.0-rc.1`) is marked as a pre-release.
 
 ## Archives
 
@@ -38,9 +38,12 @@ successor `macos-15-intel` builds the Intel macOS archive.
 
 ## Trying the workflow without a release
 
-Run the workflow from the Actions tab (`workflow_dispatch`). Without a tag it
-builds and uploads the archives as workflow artifacts (named with the version and
-the short commit hash) and skips the Release.
+A pull request that changes `Cargo.toml`, `Cargo.lock`, `about.toml`, `about.hbs`
+or the workflow itself runs the workflow automatically, so the version bump PR
+already shows whether all four archives build. You can also run it from the
+Actions tab (`workflow_dispatch`). Without a tag it builds and uploads the
+archives as workflow artifacts (named with the version and the short commit hash)
+and skips the Release.
 
 ## Not included
 

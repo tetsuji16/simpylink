@@ -4,6 +4,16 @@ name: release
 on:
   push:
     tags: ["v*"]
+  # A pull request that changes the version, the dependencies or this workflow
+  # builds the four archives too, so a release is tried before it is tagged.
+  # Nothing is published from a pull request (see the publish job).
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - Cargo.toml
+      - Cargo.lock
+      - about.toml
+      - about.hbs
   workflow_dispatch:
 permissions:
   contents: read
