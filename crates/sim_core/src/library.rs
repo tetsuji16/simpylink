@@ -484,6 +484,19 @@ static REGISTRY: &[BlockSpec] = &[
         description: "Continuous-time integration",
     },
     BlockSpec {
+        block_type: "TransportDelay",
+        display_name: "Transport Delay",
+        library: "Continuous",
+        default_size: (40.0, 32.0),
+        params: &[
+            p("DelayTime", "Time delay", "1", SCALAR),
+            p("InitialOutput", "Initial output", "0", VECTOR),
+        ],
+        ports: ports_1_1,
+        base_name: "Transport Delay",
+        description: "Delay the input by a given time",
+    },
+    BlockSpec {
         block_type: "TransferFcn",
         display_name: "Transfer Fcn",
         library: "Continuous",
@@ -880,6 +893,21 @@ static REGISTRY: &[BlockSpec] = &[
         ports: ports_1_1,
         base_name: "Dead Zone",
         description: "Zero output inside the dead zone (no zero-crossing detection)",
+    },
+    BlockSpec {
+        block_type: "Relay",
+        display_name: "Relay",
+        library: "Discontinuities",
+        default_size: (30.0, 30.0),
+        params: &[
+            p("OnSwitchValue", "Switch on point", "eps", SCALAR),
+            p("OffSwitchValue", "Switch off point", "eps", SCALAR),
+            p("OnOutputValue", "Output when on", "1", SCALAR),
+            p("OffOutputValue", "Output when off", "0", SCALAR),
+        ],
+        ports: ports_1_1,
+        base_name: "Relay",
+        description: "Switch between two values with hysteresis (no zero-crossing detection)",
     },
     BlockSpec {
         block_type: "RelationalOperator",

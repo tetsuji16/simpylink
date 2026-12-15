@@ -77,6 +77,30 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
             items.push(("LOWER_LIMIT", py_float(*lower)?));
         }
         IrBlockKind::Switch { threshold, .. } => items.push(("THRESHOLD", py_float(*threshold)?)),
+        IrBlockKind::Relay {
+            on_switch,
+            off_switch,
+            on_output,
+            off_output,
+        } => {
+            items.push(("ON_SWITCH", py_float(*on_switch)?));
+            items.push(("OFF_SWITCH", py_float(*off_switch)?));
+            items.push(("ON_OUTPUT", py_float(*on_output)?));
+            items.push(("OFF_OUTPUT", py_float(*off_output)?));
+        }
+        IrBlockKind::TransportDelay {
+            delay,
+            initial,
+            initial_vec,
+        } => {
+            items.push(("DELAY", py_float(*delay)?));
+            let init = match initial_vec {
+                Some(v) => py_vector(v)?,
+                None if b.width > 1 => format!("np.full({}, {})", b.width, py_float(*initial)?),
+                None => py_float(*initial)?,
+            };
+            items.push(("INITIAL_OUTPUT", init));
+        }
         IrBlockKind::DeadZone { lower, upper } => {
             items.push(("LOWER_VALUE", py_float(*lower)?));
             items.push(("UPPER_VALUE", py_float(*upper)?));
@@ -178,6 +202,68 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
 }
 
 /// A scalar initial condition as a float, a vector one as an array (#162).
+/// Call that updates a Relay's mode at major time steps and returns it (#236).
+fn relay_mode(c: &Ctx, b: &IrBlock) -> String {
+    let vb = b.var_base.to_uppercase();
+    format!(
+        "_relay_mode({vb}_MODE, {}, major, {vb}_ON_SWITCH, {vb}_OFF_SWITCH)",
+        c.u(b, 0)
+    )
+}
+
+/// True for blocks whose memory lives outside `x` and `d`: Relay modes (#236) and
+/// Transport Delay histories (#237).
+fn has_block_memory(b: &IrBlock) -> bool {
+    match &b.kind {
+        IrBlockKind::Relay { .. } => true,
+        IrBlockKind::TransportDelay { delay, .. } => *delay > 0.0,
+        _ => false,
+    }
+}
+
+/// Relay mode update (#236), emitted only when used.
+const RELAY_HELPER: &str = r#"def _relay_mode(mode, u, major, on_switch, off_switch):
+    """Relay on/off mode: changed only at major time steps, held during solver stages."""
+    if major:
+        u = np.asarray(u, dtype=float)
+        mode[:] = np.where(u >= on_switch, True, np.where(u <= off_switch, False, mode))
+    return mode"#;
+
+/// Transport Delay history (#237), emitted only when used.
+const TRANSPORT_DELAY_HELPER: &str = r#"import bisect
+
+
+def _transport_delay(history, t, delay, initial):
+    """Input at t - delay, interpolated linearly between recorded major time steps."""
+    times, values = history
+    tq = t - delay
+    tol = _time_tolerance()
+    if not times or tq < times[0] - tol:
+        return initial
+    i = bisect.bisect_right(times, tq) - 1
+    if i < 0:
+        return values[0]
+    if i + 1 < len(times) and times[i + 1] - tq <= tol:
+        return values[i + 1]
+    if i + 1 == len(times) or tq - times[i] <= tol:
+        return values[i]
+    w = (tq - times[i]) / (times[i + 1] - times[i])
+    return values[i] + w * (values[i + 1] - values[i])
+
+
+def _transport_delay_record(history, t, delay, u):
+    """Record the input of a major time step and drop samples older than needed."""
+    times, values = history
+    if times and t <= times[-1] + _time_tolerance():
+        times.pop()
+        values.pop()
+    times.append(t)
+    values.append(u)
+    k = bisect.bisect_right(times, t - delay) - 1
+    if k > 1024:
+        del times[:k]
+        del values[:k]"#;
+
 fn initial_condition(x0: f64, x0_vec: &Option<Vec<f64>>) -> R<String> {
     match x0_vec {
         Some(v) => py_vector(v),
@@ -237,6 +323,16 @@ fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
             };
             Some(format!("np.where({cond}, {}, {})", c.u(b, 0), c.u(b, 2)))
         }
+        IrBlockKind::Relay { .. } => Some(format!(
+            "np.where({}, {vb}_ON_OUTPUT, {vb}_OFF_OUTPUT)",
+            relay_mode(c, b)
+        )),
+        IrBlockKind::TransportDelay { delay, .. } if *delay == 0.0 => {
+            Some(format!("np.array({}, dtype=float)", c.u(b, 0)))
+        }
+        IrBlockKind::TransportDelay { .. } => Some(format!(
+            "np.array(_transport_delay({vb}_HISTORY, t, {vb}_DELAY, {vb}_INITIAL_OUTPUT), dtype=float)"
+        )),
         IrBlockKind::Integrator { .. } => Some(slice(&b.cont_state, "x")?),
         IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => {
             Some(slice(&b.disc_state, "d")?)
@@ -494,6 +590,14 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
                 format!("{f}({})", args.join(", "))
             }
         }
+        IrBlockKind::Relay { .. } => format!(
+            "{vb}_ON_OUTPUT if {}[0] else {vb}_OFF_OUTPUT",
+            relay_mode(c, b)
+        ),
+        IrBlockKind::TransportDelay { delay, .. } if *delay == 0.0 => c.u(b, 0),
+        IrBlockKind::TransportDelay { .. } => {
+            format!("_transport_delay({vb}_HISTORY, t, {vb}_DELAY, {vb}_INITIAL_OUTPUT)")
+        }
         IrBlockKind::DeadZone { .. } => format!(
             "({u} - {vb}_UPPER_VALUE) if {u} > {vb}_UPPER_VALUE else \
              (({u} - {vb}_LOWER_VALUE) if {u} < {vb}_LOWER_VALUE else 0.0)",
@@ -584,7 +688,7 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
             // outputs may pass the input through; solver stages use that hold,
             // including a stage at the next sample hit.
             sim_ir::SampleTime::Discrete { .. } => format!(
-                "{} if (sample_inputs and t == t_seg and _sample_hit(t_seg, {vb}_PERIOD, {vb}_OFFSET)) else d[{d0}]",
+                "{} if (major and t == t_seg and _sample_hit(t_seg, {vb}_PERIOD, {vb}_OFFSET)) else d[{d0}]",
                 c.u(b, 0)
             ),
             _ => c.u(b, 0),
@@ -705,6 +809,72 @@ fn check_signals_declared(ir: &SimIr, names: &BTreeMap<SignalId, &str>) -> R<()>
     Ok(())
 }
 
+/// Writes the Relay modes and Transport Delay histories and `_reset_block_memory`.
+fn block_memory(w: &mut PyWriter, sorted: &[&IrBlock], bar: &str) -> R<()> {
+    w.line(bar);
+    w.line("# Block memory (changed only at major time steps)");
+    w.line(bar);
+    let mut resets = vec![];
+    for b in sorted.iter().filter(|b| has_block_memory(b)) {
+        let vb = b.var_base.to_uppercase();
+        w.line(&format!("# {} (SID {})", py_comment(&b.name), b.sid.0));
+        match &b.kind {
+            IrBlockKind::Relay { .. } => {
+                w.line(&format!(
+                    "{vb}_MODE = np.zeros({}, dtype=bool)",
+                    b.width.max(1)
+                ));
+                resets.push(format!("{vb}_MODE[:] = False"));
+            }
+            _ => {
+                w.line(&format!("{vb}_HISTORY = ([], [])"));
+                resets.push(format!("{vb}_HISTORY[0].clear()"));
+                resets.push(format!("{vb}_HISTORY[1].clear()"));
+            }
+        }
+    }
+    w.blank();
+    w.blank();
+    w.line("def _reset_block_memory():");
+    w.indent();
+    w.line("\"\"\"Start every Relay off and every Transport Delay with an empty history.\"\"\"");
+    for r in &resets {
+        w.line(r);
+    }
+    w.dedent();
+    w.blank();
+    w.blank();
+    Ok(())
+}
+
+/// Records the inputs of Transport Delays at the end of a major `compute_outputs`.
+fn record_delays(w: &mut PyWriter, c: &Ctx, blocks: &[IrBlock]) {
+    let delays: Vec<&IrBlock> = blocks
+        .iter()
+        .filter(|b| matches!(b.kind, IrBlockKind::TransportDelay { delay, .. } if delay > 0.0))
+        .collect();
+    if delays.is_empty() {
+        return;
+    }
+    w.line("if major:");
+    w.indent();
+    for b in delays {
+        let vb = b.var_base.to_uppercase();
+        let u = c.u(b, 0);
+        let value = if c.is_vector(b) {
+            format!("np.array({u}, dtype=float) + np.zeros({})", b.width.max(1))
+        } else {
+            format!("float({u})")
+        };
+        w.line(&format!(
+            "_transport_delay_record({vb}_HISTORY, t, {vb}_DELAY, {value})  # {} (SID {})",
+            py_comment(&b.name),
+            b.sid.0
+        ));
+    }
+    w.dedent();
+}
+
 /// Generates the Python file.
 pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, CodegenError> {
     let names: BTreeMap<SignalId, &str> = ir
@@ -722,6 +892,10 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         matches!(b.kind, IrBlockKind::ZeroOrderHold)
             && matches!(b.sample_time, sim_ir::SampleTime::Discrete { .. })
     });
+    let has_memory = ir.blocks.iter().any(has_block_memory);
+    // Major time steps are told apart from solver stages when a block samples or
+    // keeps memory there (ZOH #166, Relay #236, Transport Delay #237).
+    let needs_major = has_discrete_zoh || has_memory;
     let doc_name = ir.model_name.replace('\\', "\\\\").replace('"', "'");
     w.line("#!/usr/bin/env python3");
     w.line("\"\"\"Simulation code generated by simpylink.");
@@ -856,6 +1030,31 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     }
     w.blank();
     w.blank();
+    if has_memory {
+        block_memory(&mut w, &sorted, &bar)?;
+    }
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, IrBlockKind::Relay { .. }))
+    {
+        for line in RELAY_HELPER.lines() {
+            w.line(line);
+        }
+        w.blank();
+        w.blank();
+    }
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, IrBlockKind::TransportDelay { delay, .. } if delay > 0.0))
+    {
+        for line in TRANSPORT_DELAY_HELPER.lines() {
+            w.line(line);
+        }
+        w.blank();
+        w.blank();
+    }
     if ir
         .blocks
         .iter()
@@ -918,14 +1117,18 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.line("def compute_outputs(t, x, d, t_seg):");
     w.indent();
     w.line("\"\"\"Compute every block output at time t in execution order.\"\"\"");
-    if has_discrete_zoh {
+    if needs_major {
         w.line("return _compute_outputs(t, x, d, t_seg, True)");
         w.dedent();
         w.blank();
         w.blank();
-        w.line("def _compute_outputs(t, x, d, t_seg, sample_inputs):");
+        w.line("def _compute_outputs(t, x, d, t_seg, major):");
         w.indent();
-        w.line("\"\"\"Solver stages use the stored ZOH samples, even at the interval start.\"\"\"");
+        w.line("\"\"\"major is False in solver stages: ZOH samples, Relay modes and delay histories are held.\"\"\"");
+    }
+    if has_memory {
+        w.line("if major and t <= START_TIME + _time_tolerance():");
+        w.line("    _reset_block_memory()");
     }
     let mut assigned = vec![];
     for b in &ir.blocks {
@@ -954,6 +1157,9 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.line(&format!("{var} = {expr}"));
         assigned.push(var);
     }
+    if has_memory {
+        record_delays(&mut w, &c, &ir.blocks);
+    }
     if assigned.is_empty() {
         w.line("return {}");
     } else {
@@ -970,7 +1176,7 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.line("def compute_derivatives(t, x, d, t_seg):");
     w.indent();
     w.line("\"\"\"Return dx/dt for the continuous states.\"\"\"");
-    w.line(if has_discrete_zoh {
+    w.line(if needs_major {
         "y = _compute_outputs(t, x, d, t_seg, False)"
     } else {
         "y = compute_outputs(t, x, d, t_seg)"
@@ -1007,7 +1213,7 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.blank();
     w.blank();
     if !ir.zero_crossings.is_empty() {
-        zero_crossing_signals(&mut w, &c, ir, has_discrete_zoh)?;
+        zero_crossing_signals(&mut w, &c, ir, needs_major)?;
     }
     // update_discrete_states
     w.line("def update_discrete_states(t, x, d, y, hits):");

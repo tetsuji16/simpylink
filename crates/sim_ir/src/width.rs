@@ -23,6 +23,7 @@ pub fn propagate_widths(
             IrBlockKind::Integrator { .. }
                 | IrBlockKind::UnitDelay { .. }
                 | IrBlockKind::DiscreteIntegrator { .. }
+                | IrBlockKind::TransportDelay { .. }
         ) {
             continue;
         }
@@ -189,8 +190,10 @@ fn out_widths(
         | IrBlockKind::Trig { .. }
         | IrBlockKind::Sqrt { .. }
         | IrBlockKind::Signum
-        | IrBlockKind::DeadZone { .. } => element_wise(name, ins)?,
+        | IrBlockKind::DeadZone { .. }
+        | IrBlockKind::Relay { .. } => element_wise(name, ins)?,
         IrBlockKind::Integrator { .. }
+        | IrBlockKind::TransportDelay { .. }
         | IrBlockKind::UnitDelay { .. }
         | IrBlockKind::DiscreteIntegrator { .. } => {
             let n = kind.initial_width();

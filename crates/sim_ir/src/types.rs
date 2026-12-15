@@ -220,6 +220,18 @@ pub enum IrBlockKind {
         /// End of the dead zone.
         upper: f64,
     },
+    /// Relay with hysteresis (#236). The on/off mode is block memory kept by the
+    /// generated code, changed only at major time steps.
+    Relay {
+        /// The relay turns on when the input is at or above this value.
+        on_switch: f64,
+        /// The relay turns off when the input is at or below this value.
+        off_switch: f64,
+        /// Output while on.
+        on_output: f64,
+        /// Output while off.
+        off_output: f64,
+    },
     /// Relational operator (#170).
     Relational {
         /// The comparison.
@@ -302,6 +314,16 @@ pub enum IrBlockKind {
     Outport {
         /// Port number (1-based).
         port: u32,
+    },
+    /// Transport Delay (#237): the input `delay` seconds ago, interpolated in a
+    /// history recorded at major time steps; `initial` before the delay has passed.
+    TransportDelay {
+        /// Delay in seconds, non-negative; 0 passes the input through.
+        delay: f64,
+        /// Output while `t - delay` is before the start time.
+        initial: f64,
+        /// Per-element initial output when it has two or more elements.
+        initial_vec: Option<Vec<f64>>,
     },
     /// Continuous integrator: `dx/dt = u`, `y = x`.
     Integrator {
@@ -407,6 +429,8 @@ impl IrBlockKind {
             | IrBlockKind::StateSpace { d, .. }
             | IrBlockKind::DiscreteTransferFcn { d, .. } => *d != 0.0,
             IrBlockKind::Delay { n, .. } => *n == 0,
+            // A positive delay reads only recorded history (#237).
+            IrBlockKind::TransportDelay { delay, .. } => *delay == 0.0,
             // Output = P*u + I-state + D*N*(u - filter state): without P and D the
             // input does not reach the output in the same step (#205, unverified
             // against Simulink).
@@ -434,6 +458,7 @@ impl IrBlockKind {
             | IrBlockKind::Sqrt { .. }
             | IrBlockKind::MinMax { .. }
             | IrBlockKind::DeadZone { .. }
+            | IrBlockKind::Relay { .. }
             | IrBlockKind::Relational { .. }
             | IrBlockKind::Logic { .. }
             | IrBlockKind::Bias { .. }
@@ -455,6 +480,9 @@ impl IrBlockKind {
             IrBlockKind::Integrator { x0_vec, .. }
             | IrBlockKind::UnitDelay { x0_vec, .. }
             | IrBlockKind::DiscreteIntegrator { x0_vec, .. } => x0_vec.as_ref().map_or(1, Vec::len),
+            IrBlockKind::TransportDelay { initial_vec, .. } => {
+                initial_vec.as_ref().map_or(1, Vec::len)
+            }
             _ => 1,
         }
     }
