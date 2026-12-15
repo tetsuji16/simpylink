@@ -6,7 +6,7 @@ An open-source block-diagram simulator that aims to follow Simulink R2026b editi
 
 **[紹介ページと使い方 / Website and guide](https://o-server.main.jp/simpylink/)**
 
-> **Status: v0.4.0.** Editing, Python code generation and simulation work end to end on Linux, Windows and macOS, with ready-made archives on [GitHub Releases](https://github.com/tetsuji16/simpylink/releases). Vector signals, subsystems, multirate models, model variables, zero-crossing detection, SLX import/export and an MCP server are included. Remaining work is tracked issue by issue (see [CHANGELOG.md](CHANGELOG.md)). Compatibility with Simulink R2026b has **not** been verified yet.
+> **Status: v0.4.1.** Editing, Python code generation and simulation work end to end on Linux, Windows and macOS, with ready-made archives on [GitHub Releases](https://github.com/tetsuji16/simpylink/releases). Vector signals, subsystems, multirate models, model variables, zero-crossing detection, SLX import/export and an MCP server are included. Remaining work is tracked issue by issue (see [CHANGELOG.md](CHANGELOG.md)). Compatibility with Simulink R2026b has **not** been verified yet.
 
 ## ダウンロード（Download）
 
@@ -19,7 +19,7 @@ An open-source block-diagram simulator that aims to follow Simulink R2026b editi
 | macOS Apple Silicon | `simpylink-vX.Y.Z-aarch64-macos.tar.gz` |
 | macOS Intel | `simpylink-vX.Y.Z-x86_64-macos.tar.gz` |
 
-Python は同梱していません。Python 3.10 以上と NumPy・SciPy を入れてから使います。
+Python は同梱していません。Python 3.10 以上と NumPy・SciPy を入れてから使います。Linux 版は glibc 2.35 以上（Ubuntu 22.04 以降など）で動きます。
 
 ```bash
 python -m pip install numpy scipy

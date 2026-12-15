@@ -5,6 +5,21 @@ All notable changes to simpylink are listed here. Versions follow the
 
 ## Unreleased
 
+## 0.4.1 - 2026-12-15
+
+### Fixed
+- The Linux archive is built on Ubuntu 22.04 and runs with glibc 2.35 or later.
+  The 0.4.0 Linux archive was built on Ubuntu 26.04, needed glibc 2.43 and did not
+  start on Ubuntu 24.04, Debian 12 or 13 and other current distributions.
+- The Windows binary links the C runtime statically, so it starts without the
+  Visual C++ Redistributable.
+
+### Changed
+- The release tag is created by GitHub Actions when a version bump reaches
+  `main` (`tag-release.yml`), and the release notes are taken from this file.
+- The release smoke test checks the glibc requirement and runs a simulation from
+  the packaged Linux binary.
+
 ## 0.4.0 - 2026-12-15
 
 First release published on GitHub Releases, with archives for Linux, Windows and
