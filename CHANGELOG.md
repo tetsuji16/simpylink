@@ -8,8 +8,9 @@ All notable changes to simpylink are listed here. Versions follow the
 ## 0.4.0 - 2026-12-15
 
 First release published on GitHub Releases, with archives for Linux, Windows and
-macOS (Intel and Apple silicon). Python 3.10+ with NumPy and SciPy is still
-installed separately.
+macOS (Intel and Apple silicon). It also contains everything listed under 0.3.0,
+which was never published. Python 3.10+ with NumPy and SciPy is still installed
+separately.
 
 ### Added
 - `simpylink mcp`: a Model Context Protocol server over stdio with tools to list
