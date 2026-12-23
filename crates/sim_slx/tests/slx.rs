@@ -739,6 +739,47 @@ fn block_library_root_is_reported_as_unsupported() {
 }
 
 #[test]
+fn edited_reference_mask_round_trips_without_touching_shadowed_properties() {
+    let root = r#"<System><Block BlockType="Reference" Name="PID" SID="4"><P Name="SourceBlock">slpidlib/PID Controller</P><P Name="P">90</P><InstanceData><P Name="P">2</P><Other/></InstanceData></Block><Block BlockType="Reference" Name="Ramp" SID="7"><P Name="SourceBlock">simulink/Sources/Ramp</P><P Name="start">1</P><InstanceData><P Name="slope">3</P></InstanceData></Block></System>"#;
+    let path = "simulink/systems/system_root.xml";
+    let input = make_zip(&[
+        ("[Content_Types].xml", CT),
+        (path, root.as_bytes()),
+        ("opaque/preserved.bin", b"untouched"),
+    ]);
+    let mut imported = read_slx_bytes(&input, "m").unwrap();
+    let untouched = write_slx_bytes(&imported.model, Some(&imported.preserved)).unwrap();
+    assert_eq!(
+        read_package(&untouched).unwrap(),
+        read_package(&input).unwrap()
+    );
+    let pid = &mut imported.model.root.blocks[0];
+    assert_eq!(pid.params["P"], "2");
+    pid.params.insert("P".into(), "8".into());
+    let ramp = &mut imported.model.root.blocks[1];
+    ramp.params.insert("start".into(), "5".into());
+    ramp.params.insert("slope".into(), "9".into());
+    ramp.params.insert("InitialOutput".into(), "12".into());
+    let output = write_slx_bytes(&imported.model, Some(&imported.preserved)).unwrap();
+    let expected = root
+        .replace(r#"<P Name="P">2"#, r#"<P Name="P">8"#)
+        .replace(r#"<P Name="start">1"#, r#"<P Name="start">5"#)
+        .replace(
+            r#"<P Name="slope">3</P>"#,
+            r#"<P Name="slope">9</P><P Name="InitialOutput">12</P>"#,
+        );
+    let pkg = read_package(&output).unwrap();
+    assert_eq!(pkg.part(path).unwrap().data, expected.as_bytes());
+    let original = read_package(&input).unwrap();
+    for part in &original.parts {
+        if part.name != path {
+            assert_eq!(pkg.part(&part.name).unwrap().data, part.data);
+        }
+    }
+    assert_eq!(read_slx_bytes(&output, "m").unwrap().model, imported.model);
+}
+
+#[test]
 fn reference_pid_controller_uses_instance_data() {
     let root = br#"<System><Block BlockType="Reference" Name="PID" SID="2"><PortCounts in="1" out="1"/><P Name="LibrarySourceBlock">simulink/Continuous/PID Controller</P><P Name="SourceBlock">slpidlib/PID Controller</P><InstanceData><P Name="P">2</P><P Name="I">3</P><P Name="D">0</P><P Name="N">100</P><P Name="Controller">PID</P><P Name="Form">Parallel</P></InstanceData></Block></System>"#;
     let z = make_zip(&[
