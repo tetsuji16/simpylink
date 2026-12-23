@@ -14,21 +14,24 @@ pub fn propagate_widths(
     lowered: &BTreeMap<BlockId, (Lowered, &FlatBlock)>,
 ) -> Result<BTreeMap<PortRef, usize>, Vec<Diagnostic>> {
     let mut widths: BTreeMap<PortRef, usize> = BTreeMap::new();
-    // State blocks start from their initial condition (scalar until #162) so that
-    // feedback loops have a width before their input is known.
+    // State blocks start from their initial condition (scalar until #162) and
+    // scalar-only blocks have a known output width without their input. Seeding both
+    // lets feedback loops resolve before every input width is known (#258).
     for (sid, (l, _)) in lowered {
         let c = counts(conn, *sid);
-        if !matches!(
-            l.kind,
+        let seed = match &l.kind {
             IrBlockKind::Integrator { .. }
-                | IrBlockKind::UnitDelay { .. }
-                | IrBlockKind::DiscreteIntegrator { .. }
-                | IrBlockKind::TransportDelay { .. }
-        ) {
-            continue;
-        }
+            | IrBlockKind::UnitDelay { .. }
+            | IrBlockKind::DiscreteIntegrator { .. }
+            | IrBlockKind::TransportDelay { .. } => Some(l.kind.initial_width()),
+            IrBlockKind::TransferFcn { .. }
+            | IrBlockKind::StateSpace { .. }
+            | IrBlockKind::Pid { .. } => Some(1),
+            _ => None,
+        };
+        let Some(width) = seed else { continue };
         for port in 1..=c.outputs {
-            widths.insert(PortRef { block: *sid, port }, l.kind.initial_width());
+            widths.insert(PortRef { block: *sid, port }, width);
         }
     }
     // Inputs that are not connected count as width 1; widths still unknown are skipped.

@@ -195,6 +195,35 @@ fn feedback_width_comes_from_the_initial_condition() {
 }
 
 #[test]
+fn feedback_width_comes_from_a_scalar_only_block() {
+    let m = model(
+        vec![
+            blk(1, "Step", &[("Time", "0"), ("Before", "0"), ("After", "1")]),
+            blk(2, "Sum", &[("Inputs", "+-")]),
+            blk(
+                3,
+                "TransferFcn",
+                &[("Numerator", "[1]"), ("Denominator", "[1 1]")],
+            ),
+            blk(4, "Mux", &[("Inputs", "2")]),
+            blk(5, "Scope", &[]),
+        ],
+        &[
+            (1, 1, 2, 1),
+            (3, 1, 2, 2),
+            (2, 1, 3, 1),
+            (1, 1, 4, 1),
+            (3, 1, 4, 2),
+            (4, 1, 5, 1),
+        ],
+    );
+    assert_eq!(w(&m, 2, 1), 1);
+    assert_eq!(w(&m, 3, 1), 1);
+    assert_eq!(w(&m, 4, 1), 2);
+    assert!(code(&m).is_empty());
+}
+
+#[test]
 fn mismatched_widths_are_reported() {
     let m = model(
         vec![

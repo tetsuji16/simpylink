@@ -1327,3 +1327,358 @@ fn commented_blocks_keep_their_state() {
     let back = read_slx_bytes(&patched, "m").unwrap();
     assert_eq!(back.model.root.blocks[0].params.get("Commented"), None);
 }
+
+fn part_xml(bytes: &[u8], name: &str) -> String {
+    let pkg = read_package(bytes).unwrap();
+    let part = pkg
+        .part(name)
+        .unwrap_or_else(|| panic!("missing part {name}"));
+    String::from_utf8_lossy(&part.data).into_owned()
+}
+
+fn block_name(model: &sim_core::model::Model, sid: u32) -> Option<&str> {
+    model
+        .root
+        .blocks
+        .iter()
+        .find(|b| b.sid.0 == sid)
+        .map(|b| b.name.as_str())
+}
+
+/// #257: multiline and tab block names are decoded, diagnosed by SID, and kept raw
+/// on an unchanged export. The three synthetic Gain blocks are distinct names, not
+/// aliases produced by whitespace normalization.
+#[test]
+fn multiline_and_tab_block_names_keep_raw_spelling_on_roundtrip() {
+    let root = r#"<System>
+  <Block BlockType="Gain" Name="A&#10;B" SID="1"><P Name="Gain">1</P></Block>
+  <Block BlockType="Gain" Name="A B" SID="2"><P Name="Gain">1</P></Block>
+  <Block BlockType="Gain" Name="AB" SID="3"><P Name="Gain">1</P></Block>
+  <Block BlockType="Gain" Name="A&#9;B" SID="4"><P Name="Gain">1</P></Block>
+  <Block BlockType="Gain" Name="Plain" SID="5"><P Name="Gain">1</P></Block>
+</System>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root.as_bytes()),
+    ]);
+    let imp = read_slx_bytes(&z, "m").unwrap();
+    assert_eq!(block_name(&imp.model, 1), Some("A\nB"));
+    assert_eq!(block_name(&imp.model, 2), Some("A B"));
+    assert_eq!(block_name(&imp.model, 3), Some("AB"));
+    assert_eq!(block_name(&imp.model, 4), Some("A\tB"));
+    assert_eq!(block_name(&imp.model, 5), Some("Plain"));
+
+    let diagnostics = sim_core::validate::validate_model(&imp.model);
+    let mut invalid: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "E_INVALID_NAME")
+        .collect();
+    invalid.sort_by_key(|d| d.location.block.map(|b| b.0));
+    assert_eq!(invalid.len(), 2, "{diagnostics:?}");
+    assert_eq!(invalid[0].location.block.map(|b| b.0), Some(1));
+    assert_eq!(invalid[1].location.block.map(|b| b.0), Some(4));
+    assert_eq!(
+        invalid[0].message,
+        "name must not contain control characters"
+    );
+    assert_eq!(invalid[0].location.path, sim_core::path::SystemPath::root());
+    assert!(!diagnostics
+        .iter()
+        .any(|d| d.code == "E_DUPLICATE_BLOCK_NAME"));
+
+    // No edits: every original part is byte-identical, including the raw entities.
+    let original = write_package(&imp.preserved.package).unwrap();
+    assert_eq!(
+        write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap(),
+        original
+    );
+    let raw = part_xml(&original, "simulink/systems/system_root.xml");
+    assert!(raw.contains("Name=\"A&#10;B\""), "{raw}");
+    assert!(raw.contains("Name=\"A&#9;B\""), "{raw}");
+    assert!(raw.contains("Name=\"A B\""), "{raw}");
+    assert!(raw.contains("Name=\"AB\""), "{raw}");
+    let reread = read_slx_bytes(&original, "m").unwrap();
+    assert_eq!(block_name(&reread.model, 1), Some("A\nB"));
+    assert_eq!(block_name(&reread.model, 4), Some("A\tB"));
+
+    // A new export re-encodes LF/TAB as character references and keeps the names.
+    let exported = write_slx_bytes(&imp.model, None).unwrap();
+    let exported_xml = part_xml(&exported, "simulink/systems/system_root.xml");
+    assert!(exported_xml.contains("Name=\"A&#10;B\""), "{exported_xml}");
+    assert!(exported_xml.contains("Name=\"A&#9;B\""), "{exported_xml}");
+    let from_export = read_slx_bytes(&exported, "m").unwrap();
+    assert_eq!(block_name(&from_export.model, 1), Some("A\nB"));
+    assert_eq!(block_name(&from_export.model, 4), Some("A\tB"));
+}
+
+/// #257: numeric references that decode to the same internal name still have
+/// distinct SIDs and separate diagnostics; whitespace-normalized names do not collide.
+#[test]
+fn duplicate_decoded_names_keep_distinct_sids_and_locations() {
+    let root = r#"<System>
+  <Block BlockType="Gain" Name="Same&#10;Name" SID="10"><P Name="Gain">1</P></Block>
+  <Block BlockType="Gain" Name="Same&#x0a;Name" SID="11"><P Name="Gain">1</P></Block>
+  <Block BlockType="Gain" Name="Same Name" SID="12"><P Name="Gain">1</P></Block>
+</System>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root.as_bytes()),
+    ]);
+    let imp = read_slx_bytes(&z, "m").unwrap();
+    assert_eq!(block_name(&imp.model, 10), Some("Same\nName"));
+    assert_eq!(block_name(&imp.model, 11), Some("Same\nName"));
+    assert_eq!(block_name(&imp.model, 12), Some("Same Name"));
+
+    let diagnostics = sim_core::validate::validate_model(&imp.model);
+    let mut invalid: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "E_INVALID_NAME")
+        .collect();
+    invalid.sort_by_key(|d| d.location.block.map(|b| b.0));
+    assert_eq!(invalid.len(), 2, "{diagnostics:?}");
+    assert_eq!(
+        invalid
+            .iter()
+            .map(|d| (d.location.block.map(|b| b.0), d.message.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (Some(10), "name must not contain control characters"),
+            (Some(11), "name must not contain control characters"),
+        ]
+    );
+    let duplicate: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "E_DUPLICATE_BLOCK_NAME")
+        .collect();
+    assert_eq!(duplicate.len(), 1, "{diagnostics:?}");
+    assert_eq!(duplicate[0].location.block.map(|b| b.0), Some(11));
+
+    let original = write_package(&imp.preserved.package).unwrap();
+    assert_eq!(
+        write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap(),
+        original
+    );
+    let raw = part_xml(&original, "simulink/systems/system_root.xml");
+    assert!(raw.contains("Name=\"Same&#10;Name\""), "{raw}");
+    assert!(raw.contains("Name=\"Same&#x0a;Name\""), "{raw}");
+    let reread = read_slx_bytes(&original, "m").unwrap();
+    assert_eq!(block_name(&reread.model, 10), Some("Same\nName"));
+    assert_eq!(block_name(&reread.model, 11), Some("Same\nName"));
+}
+
+/// #257: a nested subsystem keeps the child path and raw name bytes.
+#[test]
+fn nested_multiline_block_name_reports_child_path_and_preserves_bytes() {
+    let root = r#"<System><Block BlockType="SubSystem" Name="Outer" SID="1"><System Ref="system_1"/></Block></System>"#;
+    let child = r#"<System><Block BlockType="Inport" Name="In1" SID="1::1"/><Block BlockType="Gain" Name="Nested&#10;Gain" SID="1::2"><P Name="Gain">3</P></Block><Block BlockType="Outport" Name="Out1" SID="1::3"/><Line><P Name="Src">1::1#out:1</P><P Name="Dst">1::2#in:1</P></Line><Line><P Name="Src">1::2#out:1</P><P Name="Dst">1::3#in:1</P></Line></System>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root.as_bytes()),
+        ("simulink/systems/system_1.xml", child.as_bytes()),
+    ]);
+    let imp = read_slx_bytes(&z, "m").unwrap();
+    let nested_sid = imp.model.root.blocks[0]
+        .system
+        .as_ref()
+        .unwrap()
+        .blocks
+        .iter()
+        .find(|b| b.name == "Nested\nGain")
+        .unwrap()
+        .sid;
+    let diagnostics = sim_core::validate::validate_model(&imp.model);
+    let invalid: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "E_INVALID_NAME")
+        .collect();
+    assert_eq!(invalid.len(), 1, "{diagnostics:?}");
+    assert_eq!(invalid[0].location.block, Some(nested_sid));
+    assert_eq!(
+        invalid[0].location.path,
+        sim_core::path::SystemPath::root().child(sim_core::ids::BlockId(1))
+    );
+    assert_eq!(
+        invalid[0].message,
+        "name must not contain control characters"
+    );
+
+    let original = write_package(&imp.preserved.package).unwrap();
+    assert_eq!(
+        write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap(),
+        original
+    );
+    let raw = part_xml(&original, "simulink/systems/system_1.xml");
+    assert!(raw.contains("Name=\"Nested&#10;Gain\""), "{raw}");
+    let reread = read_slx_bytes(&original, "m").unwrap();
+    assert_eq!(
+        reread.model.root.blocks[0]
+            .system
+            .as_ref()
+            .unwrap()
+            .blocks
+            .iter()
+            .find(|b| b.sid == nested_sid)
+            .map(|b| b.name.as_str()),
+        Some("Nested\nGain")
+    );
+}
+
+/// #257: legacy blockdiagram.xml keeps both its model name and block name raw;
+/// the model name used by the importer is the file name argument, while new export
+/// encodes model names as attribute values.
+#[test]
+fn legacy_blockdiagram_multiline_block_and_model_name_roundtrip() {
+    let bd = r#"<ModelInformation><Model Name="Old&#10;Model"><System><Block BlockType="Gain" Name="Legacy&#10;Gain" SID="1"><P Name="Gain">2</P></Block></System></Model></ModelInformation>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/blockdiagram.xml", bd.as_bytes()),
+    ]);
+    let imp = read_slx_bytes(&z, "legacy").unwrap();
+    assert_eq!(imp.model.name, "legacy");
+    assert_eq!(block_name(&imp.model, 1), Some("Legacy\nGain"));
+    let diagnostics = sim_core::validate::validate_model(&imp.model);
+    let invalid: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "E_INVALID_NAME")
+        .collect();
+    assert_eq!(invalid.len(), 1, "{diagnostics:?}");
+    assert_eq!(invalid[0].location.block.map(|b| b.0), Some(1));
+
+    let original = write_package(&imp.preserved.package).unwrap();
+    assert_eq!(
+        write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap(),
+        original
+    );
+    let raw = part_xml(&original, "simulink/blockdiagram.xml");
+    assert!(raw.contains("Name=\"Old&#10;Model\""), "{raw}");
+    assert!(raw.contains("Name=\"Legacy&#10;Gain\""), "{raw}");
+
+    let mut renamed = imp.model.clone();
+    renamed.name = "New\nModel".into();
+    let exported = write_slx_bytes(&renamed, None).unwrap();
+    let bd_xml = part_xml(&exported, "simulink/blockdiagram.xml");
+    assert!(bd_xml.contains("Name=\"New&#10;Model\""), "{bd_xml}");
+    let root_xml = part_xml(&exported, "simulink/systems/system_root.xml");
+    assert!(root_xml.contains("Name=\"Legacy&#10;Gain\""), "{root_xml}");
+    let reread = read_slx_bytes(&exported, &renamed.name).unwrap();
+    assert_eq!(reread.model.name, renamed.name);
+    assert_eq!(block_name(&reread.model, 1), Some("Legacy\nGain"));
+}
+
+/// #257: signal line names are text nodes, reported at the line location, and kept
+/// on an unchanged export.
+#[test]
+fn signal_line_control_chars_are_reported_and_preserved() {
+    let root = r#"<System>
+  <Block BlockType="Constant" Name="C" SID="1"><P Name="Value">2</P></Block>
+  <Block BlockType="Gain" Name="G" SID="2"><P Name="Gain">3</P></Block>
+  <Block BlockType="Scope" Name="Scope" SID="3"/>
+  <Line><P Name="Name">Signal&#10;Name</P><P Name="Src">1#out:1</P><P Name="Dst">2#in:1</P></Line>
+  <Line><P Name="Src">2#out:1</P><P Name="Dst">3#in:1</P></Line>
+</System>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root.as_bytes()),
+    ]);
+    let imp = read_slx_bytes(&z, "m").unwrap();
+    assert_eq!(imp.model.root.lines[0].name, "Signal\nName");
+    assert_eq!(imp.model.root.lines[1].name, "");
+    let diagnostics = sim_core::validate::validate_model(&imp.model);
+    let invalid: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "E_INVALID_NAME")
+        .collect();
+    assert_eq!(invalid.len(), 1, "{diagnostics:?}");
+    assert_eq!(invalid[0].location.line, Some(sim_core::ids::LineId(1)));
+    assert_eq!(invalid[0].location.path, sim_core::path::SystemPath::root());
+    assert_eq!(
+        invalid[0].message,
+        "name must not contain control characters"
+    );
+
+    let original = write_package(&imp.preserved.package).unwrap();
+    assert_eq!(
+        write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap(),
+        original
+    );
+    let raw = part_xml(&original, "simulink/systems/system_root.xml");
+    assert!(
+        raw.contains("<P Name=\"Name\">Signal&#10;Name</P>"),
+        "{raw}"
+    );
+    let reread = read_slx_bytes(&original, "m").unwrap();
+    assert_eq!(reread.model.root.lines[0].name, "Signal\nName");
+
+    let exported = write_slx_bytes(&imp.model, None).unwrap();
+    let exported_xml = part_xml(&exported, "simulink/systems/system_root.xml");
+    assert!(exported_xml.contains("Signal\nName"), "{exported_xml}");
+    let from_export = read_slx_bytes(&exported, "m").unwrap();
+    assert_eq!(from_export.model.root.lines[0].name, "Signal\nName");
+}
+
+/// #257: empty/missing block names are separate from control characters, including
+/// CR and the Unicode line separator rejected by validation.
+#[test]
+fn empty_and_other_control_names_are_diagnosed_separately() {
+    let root = r#"<System>
+  <Block BlockType="Gain" SID="1"><P Name="Gain">1</P></Block>
+  <Block BlockType="Gain" Name="" SID="2"><P Name="Gain">1</P></Block>
+  <Block BlockType="Gain" Name="A&#13;B" SID="3"><P Name="Gain">1</P></Block>
+  <Block BlockType="Gain" Name="A&#x2028;B" SID="4"><P Name="Gain">1</P></Block>
+  <Block BlockType="Gain" Name="A B" SID="5"><P Name="Gain">1</P></Block>
+</System>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root.as_bytes()),
+    ]);
+    let imp = read_slx_bytes(&z, "m").unwrap();
+    assert_eq!(block_name(&imp.model, 1), Some(""));
+    assert_eq!(block_name(&imp.model, 2), Some(""));
+    assert_eq!(block_name(&imp.model, 3), Some("A\rB"));
+    assert_eq!(block_name(&imp.model, 4), Some("A\u{2028}B"));
+    assert_eq!(block_name(&imp.model, 5), Some("A B"));
+    assert_eq!(
+        imp.report
+            .warnings
+            .iter()
+            .filter(|w| w.ends_with("block has no Name"))
+            .count(),
+        2,
+        "{:?}",
+        imp.report.warnings
+    );
+
+    let diagnostics = sim_core::validate::validate_model(&imp.model);
+    let mut empty: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| d.code == "E_INVALID_NAME" && d.message == "name must not be empty")
+        .map(|d| d.location.block.map(|b| b.0).unwrap())
+        .collect();
+    empty.sort_unstable();
+    assert_eq!(empty, vec![1, 2], "{diagnostics:?}");
+    let mut controls: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| {
+            d.code == "E_INVALID_NAME" && d.message == "name must not contain control characters"
+        })
+        .map(|d| d.location.block.map(|b| b.0).unwrap())
+        .collect();
+    controls.sort_unstable();
+    assert_eq!(controls, vec![3, 4], "{diagnostics:?}");
+    assert!(diagnostics.iter().any(|d| {
+        d.code == "E_DUPLICATE_BLOCK_NAME" && d.location.block == Some(sim_core::ids::BlockId(2))
+    }));
+
+    let original = write_package(&imp.preserved.package).unwrap();
+    assert_eq!(
+        write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap(),
+        original
+    );
+    let raw = part_xml(&original, "simulink/systems/system_root.xml");
+    assert!(raw.contains("Name=\"A&#13;B\""), "{raw}");
+    assert!(raw.contains("Name=\"A&#x2028;B\""), "{raw}");
+    let reread = read_slx_bytes(&original, "m").unwrap();
+    assert_eq!(block_name(&reread.model, 1), Some(""));
+    assert_eq!(block_name(&reread.model, 3), Some("A\rB"));
+    assert_eq!(block_name(&reread.model, 4), Some("A\u{2028}B"));
+}
