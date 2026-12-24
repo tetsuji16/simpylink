@@ -268,3 +268,82 @@ fn binary_serves_over_stdio() {
         serde_json::from_slice(out.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
     assert_eq!(line["result"]["protocolVersion"], "2025-11-25");
 }
+
+#[test]
+fn binary_simulation_never_reuses_or_removes_preexisting_scratch_directories() {
+    let root = tempfile::tempdir().unwrap();
+    // Isolate the child's scratch namespace on both Unix and Windows.
+    let mut child = Command::new(env!("CARGO_BIN_EXE_simpylink"))
+        .arg("mcp")
+        .env("TMPDIR", root.path())
+        .env("TMP", root.path())
+        .env("TEMP", root.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The old PID/counter allocator chose exactly these directories; neither
+    // may be written into or removed by a success or timeout.
+    let occupied: Vec<_> = (0..2)
+        .map(|n| {
+            root.path()
+                .join(format!("simpylink-mcp-{}-{n}", child.id()))
+        })
+        .collect();
+    for (n, dir) in occupied.iter().enumerate() {
+        std::fs::create_dir(dir).unwrap();
+        std::fs::write(dir.join("sentinel"), format!("existing-{n}")).unwrap();
+    }
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        for arguments in [
+            json!({"model_path": fixture("step_gain_scope"), "max_points": 3}),
+            json!({"model_path": fixture("step_gain_scope"), "timeout_s": 0.000000001}),
+        ] {
+            writeln!(
+                stdin,
+                "{}",
+                request(
+                    "tools/call",
+                    json!({"name": "simulate", "arguments": arguments})
+                )
+            )
+            .unwrap();
+        }
+    }
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(0));
+    let responses: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(responses.len(), 2);
+    assert_eq!(responses[0]["result"]["isError"], false);
+    assert_eq!(
+        responses[0]["result"]["structuredContent"]["channels"][0]["final"],
+        6.0
+    );
+    assert_eq!(responses[1]["result"]["isError"], true);
+    assert!(
+        responses[1]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("timed out"),
+        "{:?}",
+        responses[1]
+    );
+    for (n, dir) in occupied.iter().enumerate() {
+        assert_eq!(
+            std::fs::read_to_string(dir.join("sentinel")).unwrap(),
+            format!("existing-{n}")
+        );
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+    }
+    // Both new scratch guards have been dropped, even on timeout.
+    let entries: std::collections::HashSet<_> = std::fs::read_dir(root.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries, occupied.into_iter().collect());
+}
