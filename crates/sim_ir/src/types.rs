@@ -94,6 +94,8 @@ pub struct IrConfig {
     pub max_step: Option<f64>,
     /// Fixed step size (fixed-step solvers only, #99). `None` = auto or variable-step.
     pub fixed_step: Option<f64>,
+    /// No explicit step or rate: partition the exact configured span into 50.
+    pub auto_span_step: bool,
     /// Zero-crossing detection enabled in the model settings (#165).
     pub zero_crossing: bool,
 }

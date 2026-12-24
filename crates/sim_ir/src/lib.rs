@@ -2,6 +2,7 @@
 #![warn(missing_docs)]
 
 pub mod compile;
+mod decimal;
 pub mod graph;
 pub mod lower;
 pub mod naming;

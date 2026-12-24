@@ -99,9 +99,9 @@ MODEL_VARIABLES = {
 - 骨格の compile は固定ステップを `E_UNSUPPORTED_FEATURE`（`solver '…' is not implemented yet`）で拒否する。
 
 ### 2.2 刻み幅の決定（compile）
-- `fixed_step = Some(h)`：`h > 0` かつ `h <= stop - start`、でなければ `E_INVALID_CONFIG`。
-- `None`（auto）：離散レートがあれば最小周期 `h = min(period)`、無ければ `h = (stop - start) / 50`（Simulink の既定の考え方。未検証）。
-- すべての離散レートの period と offset は h の整数倍（相対許容 1e-9）でなければ `E_SAMPLE_TIME`（`"sample time [Ts, off] of 'X' is not a multiple of the fixed step h"`）。
+- `fixed_step = Some(h)`：`h` が有限の正数で、最短往復10進表現で `h <= stop - start`、でなければ `E_INVALID_CONFIG`。
+- `None`（auto）：離散レートがあれば最小周期 `h = min(period)`、無ければ `h = (stop - start) / 50` を10進整数演算で求める（Simulink の既定の考え方。未検証）。実行時は範囲を正確な50分割とし、丸めで外部イベントに重なる自動積分点はイベントの正確な時刻に統合する。指定刻みや独立イベント間の時刻衝突はエラーのまま。自動刻みが正の有限値として表現できない場合は `E_INVALID_CONFIG`。
+- すべての離散レートの period と offset は評価済み有限値の最短往復10進表現を共通整数スケールに変換し、h の厳密な整数倍（許容誤差なし）でなければ `E_SAMPLE_TIME`（`"sample time [Ts, off] of 'X' is not a multiple of the fixed step h"`）。
 - `FixedDiscrete` で連続状態が 1 つ以上 → `E_INVALID_CONFIG`（`"the discrete solver cannot integrate continuous states; choose ode1..ode5"`）。
 - 決まった h を `IrConfig::fixed_step = Some(h)` に入れる（auto でも具体値）。
 
