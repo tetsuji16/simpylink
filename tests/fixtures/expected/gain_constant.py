@@ -165,7 +165,9 @@ def major_time_points(at_time=None, exact=False):
         values.append(FIXED_STEP)
     decimals = globals().get("SCHEDULE_TIME_DECIMALS", {})
     fractions = {v: Fraction(decimals.get(v, str(v))) for v in values}
-    scale = math.lcm(*(r.denominator for r in fractions.values()))
+    auto_span = FIXED_STEP is not None and globals().get("AUTO_SPAN_STEP", False)
+    auto_step = (fractions[STOP_TIME] - fractions[START_TIME]) / 50 if auto_span else None
+    scale = math.lcm(*(r.denominator for r in fractions.values()), auto_step.denominator if auto_span else 1)
     ticks = {v: r.numerator * (scale // r.denominator) for v, r in fractions.items()}
     start, stop = ticks[START_TIME], ticks[STOP_TIME]
 
@@ -202,7 +204,28 @@ def major_time_points(at_time=None, exact=False):
     events.extend((ticks[t], "break", None) for t in breakpoints if start <= ticks[t] <= stop and (at_time is None or at_time == float(t)))
     for index, (period, offset) in enumerate(DISCRETE_RATES):
         events.extend((t, "hit", index) for t in grid(ticks[offset], ticks[period]))
-    if FIXED_STEP is not None:
+    if auto_span:
+        # Automatic grid points are integration subdivisions, not user events.
+        # If one rounds onto a semantic event, retain that event's exact identity.
+        # Genuine collisions between user events or explicit fixed steps still fail.
+        occupied = {tick / scale for tick, _, _ in events}
+        step = auto_step.numerator * (scale // auto_step.denominator)
+        # Distinct automatic subdivisions may also round to the same float.
+        # Keep the exact tick nearest that binary float; on a tie keep the
+        # earlier tick. The integer distance has a common denominator for
+        # every candidate of this float, so no floating tolerance is needed.
+        nearest = {}
+        for k in range(51):
+            tick = start + k * step
+            value = tick / scale
+            if (at_time is not None and value != at_time) or value in occupied:
+                continue
+            num, den = value.as_integer_ratio()
+            candidate = (abs(tick * den - num * scale), tick)
+            if value not in nearest or candidate < nearest[value]:
+                nearest[value] = candidate
+        events.extend((tick, "step", None) for _, tick in nearest.values())
+    elif FIXED_STEP is not None:
         events.extend((t, "step", None) for t in grid(start, ticks[FIXED_STEP]))
     events.sort(key=lambda e: e[0])
     points = []

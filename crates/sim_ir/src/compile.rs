@@ -341,9 +341,16 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     // fixed-step solvers (#99): decide h and validate it against the rates
     let mut fixed_step: Option<f64> = None;
     if model.config.solver.is_fixed_step() {
-        let span = model.config.stop_time - model.config.start_time;
         let h = match model.config.fixed_step {
-            Some(h) if h > 0.0 && h <= span => h,
+            Some(h)
+                if crate::decimal::step_fits_span(
+                    model.config.start_time,
+                    model.config.stop_time,
+                    h,
+                ) =>
+            {
+                h
+            }
             Some(_) => {
                 diags.push(Diagnostic::error(
                     E_INVALID_CONFIG,
@@ -357,8 +364,19 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
                 .iter()
                 .map(|r| r.0)
                 .reduce(f64::min)
-                .unwrap_or(span / 50.0),
+                .or_else(|| {
+                    crate::decimal::automatic_step(model.config.start_time, model.config.stop_time)
+                })
+                .unwrap_or(f64::NAN),
         };
+        if !h.is_finite() || h <= 0.0 {
+            diags.push(Diagnostic::error(
+                E_INVALID_CONFIG,
+                "automatic fixed step must be a positive finite number",
+                Location::default(),
+            ));
+            return fail(diags);
+        }
         if model.config.solver == SolverKind::FixedDiscrete && co > 0 {
             diags.push(Diagnostic::error(
                 E_INVALID_CONFIG,
@@ -367,8 +385,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             ));
         }
         for (ts, off) in &rates {
-            let integral = |r: f64| (r - r.round()).abs() <= 1e-9 * r.abs().max(1.0);
-            if integral(ts / h) && integral(off / h) {
+            if crate::decimal::is_multiple(*ts, h) && crate::decimal::is_multiple(*off, h) {
                 continue;
             }
             // Report a block declaring this rate, not a downstream block
@@ -658,6 +675,9 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             abs_tol: cfg.abs_tol,
             max_step: cfg.max_step,
             fixed_step,
+            auto_span_step: cfg.solver.is_fixed_step()
+                && cfg.fixed_step.is_none()
+                && rates.is_empty(),
             zero_crossing: cfg.zero_crossing,
         },
         blocks,

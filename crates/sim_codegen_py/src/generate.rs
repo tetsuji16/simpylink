@@ -1009,6 +1009,9 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
             Some(v) => py_float(v)?,
         }
     ));
+    if cfg.auto_span_step {
+        w.line("AUTO_SPAN_STEP = True");
+    }
     w.blank();
     if !ir.variables.is_empty() {
         w.line(&bar);
