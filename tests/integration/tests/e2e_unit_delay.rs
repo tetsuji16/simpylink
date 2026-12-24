@@ -64,3 +64,21 @@ fn zero_sample_time_is_an_error() {
     let err = simulate_model(&m).unwrap_err();
     assert!(err.contains("E_SAMPLE_TIME"), "{err}");
 }
+
+#[test]
+fn fixed_discrete_solver_uses_same_canonical_large_period_and_step() {
+    let mut m = load_fixture("accumulator");
+    let h = 270323614415810.63;
+    m.config.solver = sim_core::model::SolverKind::FixedDiscrete;
+    m.config.fixed_step = Some(h);
+    m.config.output_step = h;
+    m.config.stop_time = 1e15;
+    set(&mut m, 3, "SampleTime", "270323614415810.63");
+    let r = simulate_model(&m).unwrap();
+    // The exact decimal lattice is 0, h, 2h, 3h, then the final stop.
+    assert_eq!(
+        r.time,
+        vec![0.0, h, 540647228831621.26, 810_970_843_247_431.9, 1e15]
+    );
+    assert_close(&r.channels[0].values, &[0.0, 1.0, 2.0, 3.0, 4.0], 0.0);
+}
