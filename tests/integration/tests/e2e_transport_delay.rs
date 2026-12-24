@@ -188,3 +188,329 @@ fn defaults_match_the_reference() {
     let params: Vec<(&str, &str)> = delay.params.iter().map(|p| (p.name, p.default)).collect();
     assert_eq!(params, vec![("DelayTime", "1"), ("InitialOutput", "0")]);
 }
+
+#[test]
+fn large_absolute_start_keeps_the_initial_output_and_interpolates_distinct_samples() {
+    for (start, start_text) in [(1e9, "1000000000"), (-1e9, "-1000000000")] {
+        let ramp = blk(
+            1,
+            "Ramp",
+            &[
+                ("start", start_text),
+                ("slope", "1"),
+                ("InitialOutput", "0"),
+            ],
+        );
+        let mut m = chain(
+            ramp,
+            &[("DelayTime", "0.375"), ("InitialOutput", "-7")],
+            start + 1.5,
+            0.25,
+        );
+        m.config.start_time = start;
+        let r = simulate_model(&m).unwrap();
+        assert_eq!(
+            r.time,
+            (0..7).map(|i| start + i as f64 * 0.25).collect::<Vec<_>>()
+        );
+        assert_close(
+            &r.channels[0].values,
+            &[-7.0, -7.0, 0.125, 0.375, 0.625, 0.875, 1.125],
+            1e-12,
+        );
+    }
+}
+
+#[test]
+fn tiny_distinct_major_samples_are_not_overwritten_or_snapped() {
+    let ramp = blk(
+        1,
+        "Ramp",
+        &[("start", "0"), ("slope", "1e10"), ("InitialOutput", "0")],
+    );
+    let m = chain(
+        ramp,
+        &[("DelayTime", "1.5e-10"), ("InitialOutput", "-7")],
+        6e-10,
+        1e-10,
+    );
+    let r = simulate_model(&m).unwrap();
+    assert_eq!(r.time, vec![0.0, 1e-10, 2e-10, 3e-10, 4e-10, 5e-10, 6e-10]);
+    assert_close(
+        &r.channels[0].values,
+        &[-7.0, -7.0, 0.5, 1.5, 2.5, 3.5, 4.5],
+        1e-12,
+    );
+}
+
+#[test]
+fn decimal_start_plus_delay_matches_the_exact_output_tick() {
+    let constant = blk(1, "Constant", &[("Value", "2")]);
+    let mut m = chain(
+        constant,
+        &[("DelayTime", "0.2"), ("InitialOutput", "-1")],
+        0.4,
+        0.1,
+    );
+    m.config.start_time = 0.1;
+    let r = simulate_model(&m).unwrap();
+    assert_eq!(r.time, vec![0.1, 0.2, 0.3, 0.4]);
+    assert_close(&r.channels[0].values, &[-1.0, -1.0, 2.0, 2.0], 0.0);
+}
+
+#[test]
+fn delayed_ramp_integral_uses_history_at_minor_solver_stages() {
+    // A delayed unit ramp is zero for 0.5 s and then grows linearly.
+    // Its integral over a one-second run is 0.5 * 0.5^2 = 0.125.
+    for (start, text, solver) in [
+        (1e9, "1000000000", SolverKind::Ode4),
+        (10.0, "10", SolverKind::Auto),
+    ] {
+        let ramp = blk(
+            1,
+            "Ramp",
+            &[("start", text), ("slope", "1"), ("InitialOutput", "0")],
+        );
+        let mut m = chain(ramp, &[("DelayTime", "0.5")], start + 1.0, 0.125);
+        m.config.start_time = start;
+        m.config.solver = solver;
+        m.config.fixed_step = solver.is_fixed_step().then_some(0.125);
+        m.root
+            .blocks
+            .push(blk(4, "Integrator", &[("InitialCondition", "0")]));
+        m.root.lines[1] = ln(2, 2, 4);
+        m.root.lines.push(ln(3, 4, 3));
+        m.next_sid = 5;
+        m.next_line_id = 4;
+        let r = simulate_model(&m).unwrap();
+        let expected: Vec<_> = (0..9)
+            .map(|i| 0.5 * (i as f64 * 0.125 - 0.5).max(0.0).powi(2))
+            .collect();
+        assert_close(&r.channels[0].values, &expected, 1e-7);
+    }
+}
+
+#[test]
+fn generated_history_keeps_neighbors_and_only_replaces_equal_times() {
+    let m = chain(
+        blk(1, "Constant", &[("Value", "2")]),
+        &[("DelayTime", "0.25")],
+        2.0,
+        0.25,
+    );
+    let ir = sim_ir::compile(&m).unwrap().ir;
+    let code = sim_codegen_py::generate(&ir, &sim_codegen_py::CodegenOptions::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join(&code.file_name);
+    std::fs::write(&script, &code.source).unwrap();
+    let env = sim_runner::discover_python(&sim_runner::RunnerConfig::default()).unwrap();
+    let output = std::process::Command::new(&env.program)
+        .args(&env.prefix_args)
+        .arg("-c")
+        .arg(
+            r#"
+import math, runpy, sys
+m = runpy.run_path(sys.argv[1])
+record = m['_transport_delay_record']
+query = m['_transport_delay']
+history = ([], [])
+record(history, 0.0, 0.25, 10.0)
+record(history, 0.25, 0.25, 20.0)
+record(history, 0.25, 0.25, 30.0)
+assert len(history[0]) == 2 and history[1] == [10.0, 30.0]
+assert query(history, math.nextafter(0.25, -math.inf), 0.25, -7.0) == -7.0
+assert query(history, 0.25, 0.25, -7.0) == 10.0
+assert query(history, 0.375, 0.25, -7.0) == 20.0
+assert query(history, 0.5, 0.25, -7.0) == 30.0
+try:
+    record(history, 0.125, 0.25, 99.0)
+except m['SimulationError']:
+    assert history[1] == [10.0, 30.0]
+else:
+    raise AssertionError('backward history write must be rejected')
+# Exercise the production pruning threshold without losing the interpolation bracket.
+history = ([], [])
+for i in range(2050):
+    record(history, i / 4, 0.375, float(i))
+assert len(history[0]) < 1100
+assert query(history, 2049 / 4, 0.375, -7.0) == 2047.5
+"#,
+        )
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn huge_finite_times_and_delay_subtraction_do_not_overflow_history_keys() {
+    let constant = blk(1, "Constant", &[("Value", "2")]);
+    let mut m = chain(
+        constant.clone(),
+        &[("DelayTime", "1e307"), ("InitialOutput", "-7")],
+        1.1e308,
+        1e307,
+    );
+    m.config.start_time = 1e308;
+    let r = simulate_model(&m).unwrap();
+    assert_eq!(r.time, vec![1e308, 1.1e308]);
+    assert_close(&r.channels[0].values, &[-7.0, 2.0], 0.0);
+    let mut m = chain(
+        constant,
+        &[("DelayTime", "1.7e308"), ("InitialOutput", "-7")],
+        -9e307,
+        1e307,
+    );
+    m.config.start_time = -1e308;
+    let r = simulate_model(&m).unwrap();
+    assert_eq!(r.time, vec![-1e308, -9e307]);
+    assert_close(&r.channels[0].values, &[-7.0, -7.0], 0.0);
+}
+
+#[test]
+fn a_positive_delay_smaller_than_clock_ulp_uses_only_committed_history() {
+    let ramp = blk(1, "Ramp", &[("start", "1000000000"), ("slope", "1")]);
+    let mut m = chain(
+        ramp,
+        &[("DelayTime", "1e-12"), ("InitialOutput", "-7")],
+        1e9 + 0.75,
+        0.25,
+    );
+    m.config.start_time = 1e9;
+    let r = simulate_model(&m).unwrap();
+    // The delayed query is later than the latest committed history but earlier
+    // than the current point; existing last-sample hold must remain in force.
+    assert_close(&r.channels[0].values, &[-7.0, 0.0, 0.25, 0.5], 0.0);
+}
+
+#[test]
+fn rounded_major_tick_keeps_its_exact_delay_threshold_identity() {
+    for start in [1e9, -1e9] {
+        let constant = blk(1, "Constant", &[("Value", "2")]);
+        let mut m = chain(
+            constant,
+            &[("DelayTime", "0.25000001"), ("InitialOutput", "-7")],
+            start + 1.0,
+            0.25000001,
+        );
+        m.config.start_time = start;
+        let r = simulate_model(&m).unwrap();
+        assert_eq!(
+            r.time,
+            vec![start, start + 0.25, start + 0.5, start + 0.75, start + 1.0]
+        );
+        assert_close(&r.channels[0].values, &[-7.0, 2.0, 2.0, 2.0, 2.0], 0.0);
+    }
+}
+
+#[test]
+fn generated_delay_uses_exact_direct_tick_and_clears_segment_context_on_failure() {
+    let mut m = chain(
+        blk(1, "Constant", &[("Value", "2")]),
+        &[("DelayTime", "0.25000001"), ("InitialOutput", "-7")],
+        1e9 + 1.0,
+        0.25000001,
+    );
+    m.config.start_time = 1e9;
+    let ir = sim_ir::compile(&m).unwrap().ir;
+    let code = sim_codegen_py::generate(&ir, &sim_codegen_py::CodegenOptions::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join(&code.file_name);
+    std::fs::write(&script, &code.source).unwrap();
+    let env = sim_runner::discover_python(&sim_runner::RunnerConfig::default()).unwrap();
+    let output = std::process::Command::new(&env.program)
+        .args(&env.prefix_args)
+        .arg("-c")
+        .arg(
+            r#"
+import math, runpy, sys
+m = runpy.run_path(sys.argv[1])
+g = m['simulate'].__globals__
+t = 1e9 + 0.25
+assert len(m['major_time_points'](t)[0]) == 3
+assert str(m['major_time_points'](t, exact=True)[0][3]) == '100000000025000001/100000000'
+history = ([], [])
+m['_transport_delay_record'](history, 1e9, .25000001, 2.0)
+assert m['_transport_delay'](history, math.nextafter(t, -math.inf), .25000001, -7.0) == -7.0
+assert m['_transport_delay'](history, t, .25000001, -7.0) == 2.0
+assert m['_transport_delay'](history, math.nextafter(t, math.inf), .25000001, -7.0) == 2.0
+# Read-only minor evaluations must not write history.
+m['compute_outputs'](1e9, [], [], 1e9)
+histories = [value for name, value in g.items() if name.endswith('_HISTORY')]
+assert len(histories) == 1 and len(histories[0][0]) == 1
+m['_compute_outputs'](t, [], [], 1e9, False)
+assert len(histories[0][0]) == 1
+# Inject a failure to ensure no stale context remains for future direct calls.
+def fail(*args):
+    assert 0 < len(g['_DELAY_TIME_KEYS']) <= 2
+    raise RuntimeError('test failure')
+g['compute_outputs'] = fail
+try:
+    m['simulate']()
+except RuntimeError as exc:
+    assert str(exc) == 'test failure'
+else:
+    raise AssertionError('expected injected failure')
+assert not g['_DELAY_TIME_KEYS']
+"#,
+        )
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn delay_uses_exact_coincident_pulse_edge_and_output_tick() {
+    let pulse = blk(
+        1,
+        "DiscretePulseGenerator",
+        &[
+            ("Amplitude", "2"),
+            ("Period", "1.00000004"),
+            ("PulseWidth", "25"),
+            ("PhaseDelay", "1000000000"),
+        ],
+    );
+    let mut m = chain(
+        pulse,
+        &[("DelayTime", "0.25000001"), ("InitialOutput", "-7")],
+        1e9 + 1.0,
+        0.25000001,
+    );
+    m.config.start_time = 1e9;
+    let r = simulate_model(&m).unwrap();
+    assert_eq!(
+        r.time,
+        vec![1e9, 1e9 + 0.25, 1e9 + 0.5, 1e9 + 0.75, 1e9 + 1.0]
+    );
+    // At the third exact output tick, the target time equals the first fall.
+    assert_close(&r.channels[0].values, &[-7.0, 2.0, 0.0, 0.0, 0.0], 0.0);
+}
+
+#[test]
+fn delay_duration_uses_compiler_decimal_at_cross_language_rounding_tie() {
+    let delay = [("DelayTime", "270323614415810.63"), ("InitialOutput", "-7")];
+    let m = chain(
+        blk(1, "Constant", &[("Value", "2")]),
+        &delay,
+        4e14,
+        135161807207905.31,
+    );
+    let r = simulate_model(&m).unwrap();
+    // The second exact tick ends in .62 and rounds to the same f64 as the
+    // declared delay (.63). It is still before the delay threshold.
+    assert_eq!(
+        r.time,
+        vec![0.0, 135161807207905.31, 270323614415810.63, 4e14]
+    );
+    assert_close(&r.channels[0].values, &[-7.0, -7.0, -7.0, 2.0], 0.0);
+}
