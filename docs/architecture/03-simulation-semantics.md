@@ -58,11 +58,13 @@
 
 ### 4.1 主要時刻
 ```text
-tol = 1e-9 * max(1, |start|, |stop|)
-出力時刻   = { round(start + k*output_step, 12) | k=0,1,..., <= stop+tol } ∪ { stop }
-ブレーク    = BREAKPOINTS のうち [start-tol, stop+tol] 内
-離散ヒット  = 各レート (Ts, off) について { round(off + k*Ts, 12) | k=0,1,... } のうち [start-tol, stop+tol] 内
-主要時刻    = 上記の和集合を昇順に並べ、差が tol 以下の点を1点に併合（最初の時刻値を採用）
+格子の単位  = 各設定値の十進表記を正確に表す共通整数単位
+出力時刻    = { start + k*output_step | k≥0 } ∩ [start, stop] に stop を加える
+ブレーク    = BREAKPOINTS のうち [start, stop] 内
+離散ヒット  = 各レート (Ts, off) について { off + k*Ts | k≥0 } ∩ [start, stop]
+固定刻み    = 固定ステップのとき { start + k*h | k≥0 } ∩ [start, stop]
+主要時刻    = 上記の和集合を昇順に並べる。厳密に同じ時刻だけを併合する。
+異なる主要時刻が同じ浮動小数点値に丸められる場合はエラーとして扱う。
 各点は (t, is_output, hits=ヒットしたレート番号のタプル) を持つ
 ```
 ### 4.2 各主要時刻 t_i での処理順（Simulink のメジャーステップに倣う）

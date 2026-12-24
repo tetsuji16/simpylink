@@ -14,7 +14,7 @@ CASES = {
     "const_integrator.py": ("Scope/1", [0.0, 0.5, 1.0, 1.5, 2.0], [0.0, 0.5, 1.0, 1.5, 2.0], 1e-9),
     "accumulator.py": ("Scope/1", [0, 1, 2, 3, 4, 5], [0, 1, 2, 3, 4, 5], 1e-12),
 }
-ALLOWED_IMPORTS = {"argparse", "json", "math", "os", "sys", "traceback", "numpy", "scipy.integrate"}
+ALLOWED_IMPORTS = {"argparse", "fractions", "json", "math", "os", "sys", "traceback", "numpy", "scipy.integrate"}
 
 
 def existing(name):

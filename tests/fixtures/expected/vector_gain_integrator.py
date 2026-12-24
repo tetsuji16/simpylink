@@ -168,49 +168,57 @@ def fixed_step(fun, t, h, x, method):
 
 def major_time_points():
     """Return a sorted list of (t, is_output, hit_rate_indices)."""
-    tol = _time_tolerance()
-    events = []
-    k = 0
-    while True:
-        t = round(START_TIME + k * OUTPUT_STEP, 12)
-        if t > STOP_TIME + tol:
-            break
-        events.append((t, "output", None))
-        k += 1
-    events.append((STOP_TIME, "output", None))
-    for t in BREAKPOINTS:
-        if START_TIME - tol <= t <= STOP_TIME + tol:
-            events.append((t, "break", None))
-    for index, (period, offset) in enumerate(DISCRETE_RATES):
-        k = 0
-        while True:
-            t = round(offset + k * period, 12)
-            if t > STOP_TIME + tol:
-                break
-            if t >= START_TIME - tol:
-                events.append((t, "hit", index))
-            k += 1
+    # Treat configured decimal grid values as exact until each tick is emitted.
+    # This aligns 3 * 0.1 with 2 * 0.15 without flattening nearby valid ticks.
+    from fractions import Fraction
+
+    values = [START_TIME, STOP_TIME, OUTPUT_STEP, *BREAKPOINTS]
+    values.extend(v for rate in DISCRETE_RATES for v in rate)
     if FIXED_STEP is not None:
-        k = 0
-        while True:
-            t = round(START_TIME + k * FIXED_STEP, 12)
-            if t > STOP_TIME + tol:
-                break
-            events.append((t, "step", None))
-            k += 1
+        values.append(FIXED_STEP)
+    fractions = {v: Fraction(str(v)) for v in values}
+    scale = math.lcm(*(r.denominator for r in fractions.values()))
+    ticks = {v: r.numerator * (scale // r.denominator) for v, r in fractions.items()}
+    start, stop = ticks[START_TIME], ticks[STOP_TIME]
+
+    def grid(origin, step):
+        # Jump to the first in-range tick; never iterate up to a late start.
+        first = max(0, -((origin - start) // step))
+        last = (stop - origin) // step
+        previous = None
+        for k in range(first, last + 1):
+            tick = origin + k * step
+            value = tick / scale
+            if value == previous:
+                raise SimulationError("distinct major times are not representable as floats")
+            previous = value
+            yield tick
+
+    events = [(t, "output", None) for t in grid(start, ticks[OUTPUT_STEP])]
+    events.append((stop, "output", None))
+    events.extend((ticks[t], "break", None) for t in BREAKPOINTS if start <= ticks[t] <= stop)
+    for index, (period, offset) in enumerate(DISCRETE_RATES):
+        events.extend((t, "hit", index) for t in grid(ticks[offset], ticks[period]))
+    if FIXED_STEP is not None:
+        events.extend((t, "step", None) for t in grid(start, ticks[FIXED_STEP]))
     events.sort(key=lambda e: e[0])
     points = []
-    for t, kind, index in events:
-        if points and abs(t - points[-1][0]) <= tol:
-            t0, is_output, hits = points[-1]
+    previous_tick = None
+    for tick, kind, index in events:
+        if tick == previous_tick:
+            t, is_output, hits = points[-1]
         else:
-            t0, is_output, hits = t, False, ()
-            points.append((t0, is_output, hits))
+            t = tick / scale
+            if points and t == points[-1][0]:
+                raise SimulationError("distinct major times are not representable as floats")
+            is_output, hits = False, ()
+            points.append((t, is_output, hits))
+            previous_tick = tick
         if kind == "output":
             is_output = True
         if kind == "hit" and index not in hits:
             hits = hits + (index,)
-        points[-1] = (t0, is_output, hits)
+        points[-1] = (t, is_output, hits)
     return points
 
 
