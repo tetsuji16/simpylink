@@ -131,10 +131,6 @@ class SimulationError(Exception):
     """Raised when the simulation cannot continue."""
 
 
-def _time_tolerance():
-    return 1e-9 * max(1.0, abs(START_TIME), abs(STOP_TIME))
-
-
 def major_time_points():
     """Return a sorted list of (t, is_output, hit_rate_indices)."""
     # Treat configured decimal grid values as exact until each tick is emitted.
@@ -290,7 +286,9 @@ time,Scope/1
 
 固定ステップ（DES-07 §2.3、#159）：`FIXED_STEP` が `None` でなければ `major_time_points()` が `START_TIME + k*FIXED_STEP` を `"step"` 種別で加え（`is_output` は立てない）、`simulate()` は `solve_ivp` の代わりに `fixed_step(fun, t, h, x, method)`（Butcher 表 `_TABLEAUS` による 1 段）で区間を進める。`SOLVER == "discrete"` は積分しない。可変ステップのモデルは `FIXED_STEP = None` の 1 行以外は従来と同一。
 
-Rust と Python の最短往復10進表記は同じ浮動小数点値でも丸めの同点で異なる場合がある。生成された `SCHEDULE_TIME_DECIMALS` に開始・終了・出力・固定刻み・離散レート・通常ブレークポイントのコンパイラ側10進表記を保持し、スケジューラはこれを優先する。古い生成コードのように対応表が無い場合は従来の `str(v)` を使う。
+Rust と Python の最短往復10進表記は同じ浮動小数点値でも丸めの同点で異なる場合がある。生成された `SCHEDULE_TIME_DECIMALS` に開始・終了・出力・固定刻み・離散レート・通常ブレークポイント・Transport Delayの遅延量のコンパイラ側10進表記を保持し、スケジューラはこれを優先する。古い生成コードのように対応表が無い場合は従来の `str(v)` を使う。
+
+Transport Delay を含むモデルでは `major_time_points(exact=True)` が既存の3要素に正確な有理数時刻を加えた4要素を返す。通常の公開呼び出しは従来通り3要素。`simulate()` は現在区間の両端2件だけを遅延履歴へ共有し、終了・例外時にその一時コンテキストを消去する。
 
 ## 5. 結果ファイル（Python → Rust）
 
