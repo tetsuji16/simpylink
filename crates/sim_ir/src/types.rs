@@ -301,6 +301,13 @@ pub enum IrBlockKind {
         /// Initial states.
         x0: Vec<f64>,
     },
+    /// Static flat-vector Selector, normalized to zero-based indices.
+    Selector {
+        /// Selected elements in output order (duplicate indices allowed).
+        indices: Vec<usize>,
+        /// Optional configured input width; otherwise inherit the driver width.
+        input_width: Option<usize>,
+    },
     /// 1-D Lookup Table (#173).
     Lookup1D {
         /// Breakpoints, strictly increasing.
@@ -465,6 +472,7 @@ impl IrBlockKind {
             | IrBlockKind::GainVector { .. }
             | IrBlockKind::Mux { .. }
             | IrBlockKind::Demux { .. }
+            | IrBlockKind::Selector { .. }
             | IrBlockKind::Sum { .. }
             | IrBlockKind::Product { .. }
             | IrBlockKind::Abs

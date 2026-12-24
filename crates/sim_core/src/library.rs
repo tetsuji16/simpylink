@@ -950,6 +950,24 @@ static REGISTRY: &[BlockSpec] = &[
         description: "Logical operation on the inputs; the output is 1.0 or 0.0",
     },
     BlockSpec {
+        block_type: "Selector",
+        display_name: "Selector",
+        library: "Signal Routing",
+        default_size: (40.0, 40.0),
+        params: &[
+            p("NumberOfDimensions", "Input dimensions (1 only)", "1", SCALAR),
+            p("IndexMode", "Index mode", "One-based", ParamKind::Enum(&["One-based", "Zero-based"])),
+            p("IndexOptions", "Index method (static dialog only)", "Index vector (dialog)", ParamKind::Text),
+            p("Indices", "Index vector", "[1 3]", VECTOR),
+            p("InputPortWidth", "Input width (-1 inherited)", "3", SCALAR),
+            p("OutputSizes", "Output size (inactive in dialog vector mode)", "1", SCALAR),
+            p("SampleTime", "Sample time (inherited only)", "-1", ST),
+        ],
+        ports: ports_1_1,
+        base_name: "Selector",
+        description: "Select fixed vector elements in the specified order",
+    },
+    BlockSpec {
         block_type: "Mux",
         display_name: "Mux",
         library: "Signal Routing",
@@ -1301,8 +1319,81 @@ pub fn parse_sample_time_value_in(src: &str, ws: &Workspace) -> Result<SampleTim
     Err(bad())
 }
 
+/// Documented scalar-string versus single-cell aliases for static Selector parameters.
+pub const SELECTOR_PARAM_ALIASES: [(&str, &str); 3] = [
+    ("IndexOptions", "IndexOptionArray"),
+    ("Indices", "IndexParamArray"),
+    ("OutputSizes", "OutputSizeArray"),
+];
+
+/// Marker retained with a Selector imported from unsupported nested XML
+/// property content. The original XML remains in the preserved SLX package.
+pub const SELECTOR_NESTED_PREFIX: &str = "__selector_nested_";
+
+/// A single cell containing a plain character vector, not an executable MATLAB
+/// cell expression. Decode only the usual doubled apostrophes; reject nested
+/// cells and multiple entries.
+pub fn selector_single_cell(raw: &str) -> Option<String> {
+    let inner = raw.trim().strip_prefix('{')?.strip_suffix('}')?.trim();
+    let value = inner.strip_prefix('\'')?.strip_suffix('\'')?;
+    let mut result = String::new();
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' | '}' => return None,
+            '\'' if chars.next() != Some('\'') => return None,
+            other => result.push(other),
+        }
+    }
+    Some(result.trim().to_owned())
+}
+
+/// Selector contains unsupported nested property XML (retained, never flattened).
+pub fn selector_has_nested_xml(block: &Block) -> bool {
+    block.block_type == "Selector"
+        && block
+            .params
+            .keys()
+            .any(|key| key.starts_with(SELECTOR_NESTED_PREFIX))
+}
+
+/// Normalize only unambiguous, valid representation aliases before filling
+/// defaults. This is shared by native JSON/GUI loading and SLX import.
+fn normalize_selector_aliases(block: &mut Block) {
+    if block.block_type != "Selector" {
+        return;
+    }
+    for (canonical, alias) in SELECTOR_PARAM_ALIASES {
+        if block
+            .params
+            .contains_key(&format!("{SELECTOR_NESTED_PREFIX}{canonical}"))
+            || block
+                .params
+                .contains_key(&format!("{SELECTOR_NESTED_PREFIX}{alias}"))
+        {
+            continue;
+        }
+        let Some(value) = block
+            .params
+            .get(alias)
+            .and_then(|raw| selector_single_cell(raw))
+        else {
+            continue;
+        };
+        if block
+            .params
+            .get(canonical)
+            .is_none_or(|current| current.trim() == value)
+        {
+            block.params.insert(canonical.into(), value);
+            block.params.remove(alias);
+        }
+    }
+}
+
 /// Inserts missing parameters with their defaults.
 pub fn fill_default_params(block: &mut Block) {
+    normalize_selector_aliases(block);
     if let Some(s) = spec(&block.block_type) {
         for ps in s.params {
             block
