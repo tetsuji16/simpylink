@@ -1153,6 +1153,245 @@ fn solver_settings(pkg: &OpcPackage, warnings: &mut Vec<String>) -> BTreeMap<Str
     BTreeMap::new()
 }
 
+fn contains_assertion(root: &System) -> bool {
+    let mut todo = vec![root];
+    while let Some(system) = todo.pop() {
+        for block in &system.blocks {
+            if block.block_type == "Assertion" {
+                return true;
+            }
+            if let Some(child) = &block.system {
+                todo.push(child);
+            }
+        }
+    }
+    false
+}
+
+/// Decode a JSON value while refusing duplicate object keys. A last-wins map
+/// would otherwise conceal a conflicting assertion configuration or reference.
+struct UniqueJson(serde_json::Value);
+
+impl<'de> serde::Deserialize<'de> for UniqueJson {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, MapAccess, SeqAccess, Visitor};
+        struct UniqueVisitor;
+        impl<'de> Visitor<'de> for UniqueVisitor {
+            type Value = UniqueJson;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON with unique object keys")
+            }
+            fn visit_bool<E: Error>(self, v: bool) -> Result<UniqueJson, E> {
+                Ok(UniqueJson(v.into()))
+            }
+            fn visit_i64<E: Error>(self, v: i64) -> Result<UniqueJson, E> {
+                Ok(UniqueJson(v.into()))
+            }
+            fn visit_u64<E: Error>(self, v: u64) -> Result<UniqueJson, E> {
+                Ok(UniqueJson(v.into()))
+            }
+            fn visit_f64<E: Error>(self, v: f64) -> Result<UniqueJson, E> {
+                serde_json::Number::from_f64(v)
+                    .map(|n| UniqueJson(n.into()))
+                    .ok_or_else(|| E::custom("non-finite JSON number"))
+            }
+            fn visit_str<E: Error>(self, v: &str) -> Result<UniqueJson, E> {
+                Ok(UniqueJson(v.into()))
+            }
+            fn visit_string<E: Error>(self, v: String) -> Result<UniqueJson, E> {
+                Ok(UniqueJson(v.into()))
+            }
+            fn visit_unit<E: Error>(self) -> Result<UniqueJson, E> {
+                Ok(UniqueJson(serde_json::Value::Null))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<UniqueJson, A::Error> {
+                let mut values = Vec::new();
+                while let Some(v) = seq.next_element::<UniqueJson>()? {
+                    values.push(v.0);
+                }
+                Ok(UniqueJson(serde_json::Value::Array(values)))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<UniqueJson, A::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if fields.contains_key(&key) {
+                        return Err(A::Error::custom("duplicate JSON key"));
+                    }
+                    fields.insert(key, map.next_value::<UniqueJson>()?.0);
+                }
+                Ok(UniqueJson(serde_json::Value::Object(fields)))
+            }
+        }
+        d.deserialize_any(UniqueVisitor)
+    }
+}
+
+fn is_config_set_ref(class: &str) -> bool {
+    class == "ConfigSetRef" || class.ends_with(".ConfigSetRef")
+}
+
+/// This implementation supports per-block assertion settings only. Refuse
+/// any explicit non-local AssertControl (even in an inactive config set)
+/// instead of guessing which configuration overrides a verification block.
+fn require_local_assert_control(pkg: &OpcPackage) -> Result<(), SlxError> {
+    let unsupported = || {
+        SlxError::Unsupported(
+        "Assertion requires local AssertControl settings; non-local or ambiguous model verification configuration is not supported".into(),
+    )
+    };
+    let mut parts: BTreeSet<String> = pkg
+        .parts
+        .iter()
+        .filter(|p| {
+            p.name.starts_with("simulink/configSet")
+                || p.name == BD
+                || p.name == "simulink/blockDiagram.json"
+        })
+        .map(|p| p.name.clone())
+        .collect();
+    let mut visited = BTreeSet::new();
+    while let Some(path) = parts.pop_first() {
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        let part = pkg.part(&path).ok_or_else(unsupported)?;
+        let is_info = path == "simulink/configSetInfo.xml" || path == "simulink/configSetInfo.json";
+        if path.ends_with(".xml") {
+            let doc = parse_xml(&path, &part.data).map_err(|_| unsupported())?;
+            let mut root = None;
+            let mut declaration = false;
+            for node in &doc.nodes {
+                match node {
+                    XmlNode::Element(e) if root.is_none() => root = Some(e),
+                    XmlNode::Text(t) if t.trim().is_empty() => {}
+                    XmlNode::Comment(_) => {}
+                    XmlNode::Decl(_) if root.is_none() && !declaration => declaration = true,
+                    _ => return Err(unsupported()),
+                }
+            }
+            let root = root.ok_or_else(unsupported)?;
+            if !is_info {
+                if path == BD {
+                    if !matches!(root.name.as_str(), "ModelInformation" | "Model") {
+                        return Err(unsupported());
+                    }
+                } else if root.name != "ConfigSet"
+                    || !root
+                        .elements()
+                        .any(|e| matches!(e.name.as_str(), "Object" | "P"))
+                {
+                    return Err(unsupported());
+                }
+            }
+            if is_info {
+                if root.name != "ConfigSetInfo" || root.elements().any(|e| e.name != "ConfigSet") {
+                    return Err(unsupported());
+                }
+                let mut active = 0;
+                for config in root.children_named("ConfigSet") {
+                    match config.attr("Active").as_deref() {
+                        Some("true") => active += 1,
+                        Some("false") | None => {}
+                        _ => return Err(unsupported()),
+                    }
+                    let target = config.attr("PartName").ok_or_else(unsupported)?;
+                    parts.insert(target.trim_start_matches('/').to_string());
+                }
+                if active != 1 {
+                    return Err(unsupported());
+                }
+            }
+            let mut todo = vec![root];
+            while let Some(node) = todo.pop() {
+                if is_config_set_ref(&node.name)
+                    || node
+                        .attr("ClassName")
+                        .is_some_and(|class| is_config_set_ref(&class))
+                {
+                    return Err(unsupported());
+                }
+                if node.name == "P"
+                    && node.attr("Name").as_deref() == Some("AssertControl")
+                    && node.text().trim() != "UseLocalSettings"
+                {
+                    return Err(unsupported());
+                }
+                todo.extend(node.elements());
+            }
+        } else if path.ends_with(".json") {
+            let UniqueJson(value) =
+                serde_json::from_slice(&part.data).map_err(|_| unsupported())?;
+            if !value.is_object() {
+                return Err(unsupported());
+            }
+            if !is_info {
+                if path == "simulink/blockDiagram.json" {
+                    if !value.get("BlockDiagram").is_some_and(|v| v.is_object()) {
+                        return Err(unsupported());
+                    }
+                } else if value.get("_object_class").and_then(|v| v.as_str())
+                    != Some("Simulink.ConfigSet")
+                    || !value
+                        .pointer("/_properties/Components/_elements")
+                        .is_some_and(|v| {
+                            v.as_array()
+                                .is_some_and(|a| !a.is_empty() && a.iter().all(|v| v.is_object()))
+                        })
+                {
+                    return Err(unsupported());
+                }
+            }
+            if is_info {
+                let entries = value
+                    .get("ConfigSetInfo")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(unsupported)?;
+                let mut active = 0;
+                for config in entries {
+                    match config.get("Active") {
+                        Some(serde_json::Value::Bool(true)) => active += 1,
+                        Some(serde_json::Value::Bool(false)) | None => {}
+                        _ => return Err(unsupported()),
+                    }
+                    let target = config
+                        .get("PartName")
+                        .and_then(|v| v.as_str())
+                        .ok_or_else(unsupported)?;
+                    parts.insert(target.trim_start_matches('/').to_string());
+                }
+                if active != 1 {
+                    return Err(unsupported());
+                }
+            }
+            let mut todo = vec![&value];
+            while let Some(node) = todo.pop() {
+                if let Some(fields) = node.as_object() {
+                    if ["_object_class", "ClassName"].iter().any(|key| {
+                        fields
+                            .get(*key)
+                            .and_then(|v| v.as_str())
+                            .is_some_and(is_config_set_ref)
+                    }) {
+                        return Err(unsupported());
+                    }
+                    if let Some(control) = fields.get("AssertControl") {
+                        if control.as_str().map(str::trim) != Some("UseLocalSettings") {
+                            return Err(unsupported());
+                        }
+                    }
+                    todo.extend(fields.values());
+                } else if let Some(items) = node.as_array() {
+                    todo.extend(items);
+                }
+            }
+        } else {
+            return Err(unsupported());
+        }
+    }
+    Ok(())
+}
+
 /// Reads an SLX from bytes.
 pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxError> {
     let pkg = read_package(bytes)?;
@@ -1242,6 +1481,9 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
     };
     let mut model = Model::new(model_name);
     model.root = root;
+    if contains_assertion(&model.root) {
+        require_local_assert_control(&pkg)?;
+    }
     if r.orientation_approximated > 0 {
         r.report.info.push(format!(
             "{} blocks rotated by 180 degrees were mapped to a flip; port order may differ",
@@ -1762,6 +2004,9 @@ pub fn write_slx_bytes(
     preserved: Option<&PreservedData>,
 ) -> Result<Vec<u8>, SlxError> {
     if let Some(preserved) = preserved {
+        if contains_assertion(&model.root) {
+            require_local_assert_control(&preserved.package)?;
+        }
         let mut package = crate::patch::patch_package(model, preserved)?;
         patch_orientations(&mut package, model, preserved)?;
         patch_solver_settings(&mut package, model, preserved)?;

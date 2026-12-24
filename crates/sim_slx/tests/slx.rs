@@ -1841,3 +1841,103 @@ fn empty_and_other_control_names_are_diagnosed_separately() {
     assert_eq!(block_name(&reread.model, 3), Some("A\rB"));
     assert_eq!(block_name(&reread.model, 4), Some("A\u{2028}B"));
 }
+
+#[test]
+fn assertion_slx_refuses_nonlocal_or_ambiguous_global_control() {
+    let root=br#"<System><Block BlockType="Assertion" Name="Assert" SID="2"><P Name="Position">[10,20,40,50]</P><P Name="enabled">off</P><P Name="stopWhenAssertionFail">off</P><P Name="SampleTime">[0.5 0.25]</P></Block></System>"#;
+    for mode in ["UseLocalSettings", "EnableAll", "DisableAll", "Unknown"] {
+        let xml =
+            format!("<ConfigSet><Object><P Name=\"AssertControl\">{mode}</P></Object></ConfigSet>");
+        let json=format!("{{\"_object_class\":\"Simulink.ConfigSet\",\"_properties\":{{\"Components\":{{\"_elements\":[{{\"_object_class\":\"Simulink.DebuggingCC\",\"_properties\":{{\"AssertControl\":\"{mode}\"}}}}]}}}}}}");
+        for (path, config) in [
+            ("simulink/configSet0.xml", xml.as_bytes()),
+            ("simulink/configSet0.json", json.as_bytes()),
+        ] {
+            let z = make_zip(&[
+                ("[Content_Types].xml", CT),
+                ("simulink/systems/system_root.xml", root),
+                (path, config),
+            ]);
+            let imported = read_slx_bytes(&z, "assertion");
+            if mode == "UseLocalSettings" {
+                let imported = imported.unwrap();
+                assert!(imported.report.unsupported_blocks.is_empty());
+                let a = &imported.model.root.blocks[0];
+                assert_eq!(a.params["enabled"], "off");
+                assert_eq!(a.params["stopWhenAssertionFail"], "off");
+                assert_eq!(a.params["SampleTime"], "[0.5 0.25]");
+                assert_eq!(a.params["AssertionFailFcn"], "");
+                for preserved in [Some(&imported.preserved), None] {
+                    let saved = write_slx_bytes(&imported.model, preserved).unwrap();
+                    let reopened = read_slx_bytes(&saved, "assertion").unwrap();
+                    assert_eq!(reopened.model.root.blocks[0].params, a.params);
+                }
+            } else {
+                assert!(
+                    matches!(imported, Err(SlxError::Unsupported(msg)) if msg.contains("AssertControl")),
+                    "{mode} {path}"
+                );
+            }
+        }
+    }
+    let local = b"<ConfigSet><P Name=\"AssertControl\">UseLocalSettings</P></ConfigSet>";
+    let other = b"<ConfigSet><P Name=\"AssertControl\">DisableAll</P></ConfigSet>";
+    let info=br#"<ConfigSetInfo><ConfigSet Active="true" PartName="/simulink/custom-active.xml"/></ConfigSetInfo>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+        ("simulink/configSet0.xml", local),
+        ("simulink/configSetInfo.xml", info),
+        ("simulink/custom-active.xml", other),
+    ]);
+    assert!(
+        matches!(read_slx_bytes(&z,"assertion"),Err(SlxError::Unsupported(msg)) if msg.contains("AssertControl"))
+    );
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+        ("simulink/configSet0.xml", local),
+        ("simulink/configSetInfo.xml", info),
+    ]);
+    assert!(
+        matches!(read_slx_bytes(&z,"assertion"),Err(SlxError::Unsupported(msg)) if msg.contains("AssertControl"))
+    );
+    // Missing control is the documented local default.
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+    ]);
+    assert!(read_slx_bytes(&z, "assertion").is_ok());
+}
+
+#[test]
+fn assertion_slx_refuses_external_config_references_and_duplicate_json_keys() {
+    let root=br#"<System><Block BlockType="Assertion" Name="Assert" SID="2"><P Name="Position">[10,20,40,50]</P></Block></System>"#;
+    for (name, config) in [
+        ("simulink/configSet0.xml",br#"<ConfigSet><Object ClassName="Simulink.ConfigSetRef"><P Name="SourceName">OtherConfig</P></Object></ConfigSet>"#.as_slice()),
+        ("simulink/configSet0.json",br#"{"_object_class":"Simulink.ConfigSetRef","_properties":{"SourceName":"OtherConfig"}}"#.as_slice()),
+        ("simulink/configSet0.json",br#"{"_object_class":"Simulink.ConfigSet","_properties":{"Components":{"_elements":[{"_object_class":"Simulink.DebuggingCC","_properties":{"AssertControl":"DisableAll","AssertControl":"UseLocalSettings"}}]}}}"#.as_slice()),
+        ("simulink/configSet0.json",br#"{"_object_class":"Simulink.ConfigSet","_properties":{"Components":{"_elements":[{"_object_class":"Simulink.DebuggingCC","_properties":{"AssertControl":"DisableAll","Assert\u0043ontrol":"UseLocalSettings"}}]}}}"#.as_slice()),
+        ("simulink/configSetInfo.xml",br#"<ConfigSetInfo/>"#.as_slice()),
+        ("simulink/configSetInfo.xml",br#"<Unexpected/>"#.as_slice()),
+        ("simulink/configSetInfo.json",br#"{"ConfigSetInfo":[]}"#.as_slice()),
+        ("simulink/configSetInfo.json",br#"{}"#.as_slice()),
+        ("simulink/configSetInfo.xml",br#"<ConfigSetInfo><ConfigSet Active="false" PartName="/simulink/configSet0.xml"/></ConfigSetInfo>"#.as_slice()),
+        ("simulink/configSetInfo.json",br#"{"ConfigSetInfo":[{"Active":false,"PartName":"/simulink/configSet0.xml"}]}"#.as_slice()),
+        ("simulink/configSet0.xml",br#"<ConfigSet><P Name="AssertControl">UseLocalSettings</P></ConfigSet><ConfigSet><P Name="AssertControl">DisableAll</P></ConfigSet>"#.as_slice()),
+        ("simulink/configSet0.xml",br#"<Unexpected/>"#.as_slice()),
+        ("simulink/configSet0.xml",br#"<ConfigSet/>"#.as_slice()),
+        ("simulink/configSet0.json",br#"{}"#.as_slice()),
+        ("simulink/configSet0.json",br#"{"_object_class":"Simulink.ConfigSet","_properties":{}}"#.as_slice()),
+        ("simulink/configSet0.json",br#"{"_object_class":"Simulink.ConfigSet","_properties":{"Components":{"_elements":[null]}}}"#.as_slice()),
+        ("simulink/configSetInfo.xml",br#"<ConfigSetInfo><ConfigSet Active="true" PartName="/simulink/configSet0.xml"/></ConfigSetInfo><ConfigSetInfo><ConfigSet Active="true" PartName="/simulink/other.xml"/></ConfigSetInfo>"#.as_slice()),
+        ("simulink/configSetInfo.xml",br#"<ConfigSetInfo><ConfigSet Active="true" PartName="/simulink/configSet0.xml"/><Unknown/></ConfigSetInfo>"#.as_slice()),
+    ] {
+        let mut entries=vec![("[Content_Types].xml",CT),("simulink/systems/system_root.xml",root.as_slice()),(name,config)];
+        if name.contains("Info") {
+            entries.push(("simulink/configSet0.xml",b"<ConfigSet><P Name=\"AssertControl\">UseLocalSettings</P></ConfigSet>"));
+        }
+        let z=make_zip(&entries);
+        assert!(matches!(read_slx_bytes(&z,"assertion"),Err(SlxError::Unsupported(msg)) if msg.contains("AssertControl")),"{name}: {}",String::from_utf8_lossy(config));
+    }
+}

@@ -34,6 +34,8 @@ pub struct SimSummary {
     pub error: Option<String>,
     /// Number of logged time samples.
     pub samples: usize,
+    /// Warning-mode assertion failures, independently of the run status.
+    pub assertion_warnings: AssertionWarningReport,
 }
 
 /// Why a run could not start.
@@ -199,7 +201,7 @@ impl SimSession {
         for ev in handle.poll_events() {
             match ev {
                 RunEvent::Stdout(l) if !l.starts_with("SIMPYLINK:") => log.push(l),
-                RunEvent::Stderr(l) if !l.starts_with("SIMPYLINK:") => log.push(l),
+                RunEvent::Stderr(l) if display_stderr_line(&l) => log.push(l),
                 RunEvent::Finished(o) => done = Some(o),
                 _ => {}
             }
@@ -217,6 +219,7 @@ impl SimSession {
                 },
                 error: Some("runner ended unexpectedly".into()),
                 samples: 0,
+                assertion_warnings: Default::default(),
             };
             self.phase = SimPhase::Finished(summary.clone());
             return SimUpdate::Done {
@@ -241,7 +244,18 @@ impl SimSession {
             RunStatus::Stopped => (None, None),
             RunStatus::TimedOut => (None, Some("timed out".into())),
         };
+        let assertion_warnings = assertion_warnings(&o.stderr);
+        log.extend(
+            assertion_warnings
+                .warnings
+                .iter()
+                .map(|w| format!("WARNING: {}", w.message())),
+        );
+        if let Some(msg) = assertion_warnings.omitted_message() {
+            log.push(format!("WARNING: {msg}"));
+        }
         let summary = SimSummary {
+            assertion_warnings,
             status: o.status.clone(),
             elapsed: o.elapsed,
             error,

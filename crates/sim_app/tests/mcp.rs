@@ -268,3 +268,121 @@ fn binary_serves_over_stdio() {
         serde_json::from_slice(out.stdout.split(|b| *b == b'\n').next().unwrap()).unwrap();
     assert_eq!(line["result"]["protocolVersion"], "2025-11-25");
 }
+
+#[test]
+fn simulate_returns_assertion_warning_in_existing_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("warning.json");
+    let mut m =
+        sim_core::json::load_from_path(std::path::Path::new(&fixture("step_gain_scope"))).unwrap();
+    m.name = "assertion_warning_mcp_test".into();
+    let a = sim_core::library::new_block(
+        &m.root,
+        "Assertion",
+        sim_core::ids::BlockId(4),
+        sim_core::geom::Point::new(300.0, 0.0),
+    )
+    .unwrap();
+    m.root.blocks.push(a);
+    m.root
+        .block_mut(sim_core::ids::BlockId(4))
+        .unwrap()
+        .params
+        .insert("stopWhenAssertionFail".into(), "off".into());
+    m.root.lines.push(sim_core::model::Line {
+        id: sim_core::ids::LineId(3),
+        src: sim_core::model::PortRef {
+            block: sim_core::ids::BlockId(2),
+            port: 1,
+        },
+        dst: Some(sim_core::model::PortRef {
+            block: sim_core::ids::BlockId(4),
+            port: 1,
+        }),
+        points: vec![],
+        branches: vec![],
+        name: String::new(),
+    });
+    m.next_sid = 5;
+    m.next_line_id = 4;
+    sim_core::json::save_to_path(&m, &path).unwrap();
+    let result = ok("simulate", json!({"model_path":path}));
+    let warnings = result["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["code"] == "W_ASSERTION_FAILED")
+        .collect::<Vec<_>>();
+    assert_eq!(warnings.len(), 1, "{result}");
+    assert_eq!(warnings[0]["block_sid"], 4);
+    assert_eq!(warnings[0]["severity"], "warning");
+    assert!(warnings[0]["message"].as_str().unwrap().contains("t=0.0"));
+    assert_eq!(result["channels"][0]["final"], 6.0);
+}
+
+#[cfg(unix)]
+#[test]
+fn malformed_assertion_markers_are_not_swallowed_on_cli_and_mcp_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let python = dir.path().join("python-wrapper");
+    // Synthetic interpreter responses at the process boundary. Real generated
+    // assertions are separately covered by the ordinary simulation tests.
+    std::fs::write(&python, r#"#!/bin/sh
+if [ "$1" = "-c" ]; then
+  case "$2" in
+    *sys.version_info*) printf '3.12.0\n';;
+    *) printf '2.0.0\n1.16.0\n';;
+  esac
+  exit 0
+fi
+printf '%s\n' 'SIMPYLINK:ASSERTION_WARNING {"sid":3,"time":0,"name":"prior warning"}' 'SIMPYLINK:ASSERTION_WARNING {"sid":2,"time":1e999,"name":"bad time"}' 'SIMPYLINK:ASSERTION_WARNING broken-json' 'SIMPYLINK:ERROR primary failure' >&2
+exit 1
+"#).unwrap();
+    std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let output_dir = dir.path().join("cli");
+    std::fs::create_dir(&output_dir).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_simpylink"))
+        .arg("run")
+        .arg(fixture("step_gain_scope"))
+        .arg("--out-dir")
+        .arg(&output_dir)
+        .env("SIMPYLINK_PYTHON", &python)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for text in [
+        "primary failure",
+        "bad time",
+        "broken-json",
+        "W_ASSERTION_FAILED",
+        "prior warning",
+    ] {
+        assert!(stderr.contains(text), "{text}: {stderr}");
+    }
+    let mut child = Command::new(env!("CARGO_BIN_EXE_simpylink"))
+        .arg("mcp")
+        .env("TMPDIR", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin,"{}",request("tools/call",json!({"name":"simulate","arguments":{"model_path":fixture("step_gain_scope"),"python":python}}))).unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+    let response: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(response["result"]["isError"], true, "{response}");
+    let msg = response.to_string();
+    for text in [
+        "primary failure",
+        "bad time",
+        "broken-json",
+        "W_ASSERTION_FAILED",
+        "prior warning",
+    ] {
+        assert!(msg.contains(text), "{text}: {response}");
+    }
+}

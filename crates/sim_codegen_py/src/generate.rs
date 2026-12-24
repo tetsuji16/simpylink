@@ -382,6 +382,7 @@ fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         }
         IrBlockKind::Scope
         | IrBlockKind::Display
+        | IrBlockKind::Assertion { .. }
         | IrBlockKind::ToWorkspace { .. }
         | IrBlockKind::Terminator
         | IrBlockKind::Outport { .. } => None,
@@ -745,6 +746,7 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         },
         IrBlockKind::Scope
         | IrBlockKind::Display
+        | IrBlockKind::Assertion { .. }
         | IrBlockKind::ToWorkspace { .. }
         | IrBlockKind::Terminator
         | IrBlockKind::Outport { .. } => return Ok(None),
@@ -1371,6 +1373,70 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.dedent();
     w.blank();
     w.blank();
+    let assertions: Vec<_> = sorted
+        .iter()
+        .copied()
+        .filter(|b| matches!(b.kind, IrBlockKind::Assertion { enabled: true, .. }))
+        .collect();
+    if !assertions.is_empty() {
+        w.line("def _check_assertion(value, t, sid, name, stop, warned):");
+        w.indent();
+        w.line("if np.any(np.asarray(value) == 0.0):");
+        w.indent();
+        w.line(r#"message = f"Assertion {name} (SID {sid}) failed at t={t!r}""#);
+        w.line("if stop:");
+        w.line("    raise SimulationError(message)");
+        w.line("if sid not in warned:");
+        w.indent();
+        w.line(r#"warned[sid] = {"sid": sid, "time": t, "name": name}"#);
+        w.dedent();
+        w.dedent();
+        w.dedent();
+        w.blank();
+        w.blank();
+        w.line("def _check_assertions(t, y, hits, first, warned):");
+        w.indent();
+        for block in assertions {
+            let IrBlockKind::Assertion {
+                stop_on_failure, ..
+            } = block.kind
+            else {
+                unreachable!()
+            };
+            let guard = match block.sample_time {
+                sim_ir::SampleTime::Constant => Some("first".to_string()),
+                sim_ir::SampleTime::Continuous => None,
+                sim_ir::SampleTime::Discrete { .. } => Some(format!(
+                    "{} in hits",
+                    sim_ir::sample_time::rate_index(&ir.discrete_rates, block.sample_time)
+                        .ok_or_else(|| CodegenError::Internal(
+                            "Assertion has no discrete sample rate".into()
+                        ))?
+                )),
+            };
+            if let Some(ref guard) = guard {
+                w.line(&format!("if {guard}:"));
+                w.indent();
+            }
+            let mut name: String = block.name.chars().take(120).collect();
+            if name.len() < block.name.len() {
+                name.push('…');
+            }
+            let name = py_str(&py_comment(&name));
+            let stop = if stop_on_failure { "True" } else { "False" };
+            w.line(&format!(
+                "_check_assertion({}, t, {}, {name}, {stop}, warned)",
+                c.uy(block, 0),
+                block.sid.0
+            ));
+            if guard.is_some() {
+                w.dedent();
+            }
+        }
+        w.dedent();
+        w.blank();
+        w.blank();
+    }
     w.line("def log_values(y):");
     w.indent();
     w.line("\"\"\"Return the logged values in LOG_CHANNELS order.\"\"\"");

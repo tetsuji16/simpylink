@@ -545,12 +545,47 @@ fn run_in(
         .map_err(|e| format!("cannot write {}: {e}", script.display()))?;
     let outcome = sim_runner::run_blocking(env, &script, dir, Some(timeout))
         .map_err(|e| format!("cannot run python: {e}"))?;
+    let warnings = sim_runner::assertion_warnings(&outcome.stderr);
+    let mut run_diags = diags.to_vec();
+    for w in &warnings.warnings {
+        let sid = sim_core::ids::BlockId(w.sid);
+        let location = model
+            .block_path(sid)
+            .map(|p| sim_core::diag::Location::block(&p, sid))
+            .unwrap_or_default();
+        run_diags.push(Diagnostic::warning(
+            "W_ASSERTION_FAILED",
+            w.message(),
+            location,
+        ));
+    }
+    if let Some(msg) = warnings.omitted_message() {
+        run_diags.push(Diagnostic::warning(
+            "W_ASSERTION_WARNINGS_OMITTED",
+            msg,
+            Default::default(),
+        ));
+    }
     match &outcome.status {
         sim_runner::RunStatus::Succeeded => {}
         sim_runner::RunStatus::Failed { message, .. } => {
-            let tail: Vec<&String> = outcome.stderr.iter().rev().take(20).collect();
+            let tail: Vec<&String> = outcome
+                .stderr
+                .iter()
+                .filter(|l| !sim_runner::is_assertion_warning_marker(l))
+                .rev()
+                .take(20)
+                .collect();
             let tail: Vec<&str> = tail.into_iter().rev().map(String::as_str).collect();
-            return Err(format!("simulation failed: {message}\n{}", tail.join("\n")));
+            let prior = run_diags[diags.len()..]
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(format!(
+                "simulation failed: {message}\n{}\n{prior}",
+                tail.join("\n")
+            ));
         }
         sim_runner::RunStatus::TimedOut => {
             return Err(format!(
@@ -585,7 +620,7 @@ fn run_in(
         "elapsed_s": outcome.elapsed.as_secs_f64(),
         "time": idx.iter().map(|&i| r.time.get(i).copied().map_or(Value::Null, finite_json)).collect::<Vec<_>>(),
         "channels": channels,
-        "diagnostics": diagnostics_json(diags),
+        "diagnostics": diagnostics_json(&run_diags),
     }))
 }
 

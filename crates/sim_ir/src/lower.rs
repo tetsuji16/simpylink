@@ -415,6 +415,33 @@ pub fn lower_block_in(
             )
         }
         "Scope" => (IrBlockKind::Scope, None),
+        "Assertion" => {
+            let on_off = |name: &str| match l.text(name)? {
+                "on" => Ok(true),
+                "off" => Ok(false),
+                _ => Err(l.eval_err(name, "expected on or off")),
+            };
+            let enabled = on_off("enabled")?;
+            let stop_on_failure = on_off("stopWhenAssertionFail")?;
+            if enabled && !l.text("AssertionFailFcn")?.trim().is_empty() {
+                return Err(l.unsupported(
+                    "AssertionFailFcn callbacks are not supported for enabled Assertion blocks",
+                ));
+            }
+            // A disabled assertion must not introduce a new sample rate.
+            let st = if enabled {
+                l.st()?
+            } else {
+                Some(SampleTime::Constant)
+            };
+            (
+                IrBlockKind::Assertion {
+                    enabled,
+                    stop_on_failure,
+                },
+                st,
+            )
+        }
         "Lookup_n-D" => {
             if l.scalar("NumberOfTableDimensions")? != 1.0 {
                 return Err(l.unsupported("only 1-D lookup tables are supported"));
