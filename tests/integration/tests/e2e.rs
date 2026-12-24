@@ -54,7 +54,13 @@ fn basic_mvp() {
     );
     let mut m = load_fixture("step_gain_scope");
     set(&mut m, 2, "Gain", "K");
-    assert!(simulate_model(&m).unwrap_err().contains("E_INVALID_PARAM"));
+    let error = simulate_model(&m).unwrap_err();
+    assert!(
+        error.contains("E_INVALID_PARAM")
+            && error.contains("parameter 'Gain'")
+            && error.contains("unknown identifier 'K'"),
+        "{error}"
+    );
 }
 
 #[test]
