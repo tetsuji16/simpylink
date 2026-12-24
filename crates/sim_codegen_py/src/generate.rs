@@ -454,10 +454,15 @@ const TO_INT_HELPER: &str = r#"def _to_int(v, bits, signed, mode, saturate):
         r = math.floor(v)
     elif mode == "ceiling":
         r = math.ceil(v)
-    elif mode == "nearest":
-        r = math.floor(v + 0.5)
-    elif mode == "round":
-        r = math.copysign(math.floor(abs(v) + 0.5), v)
+    elif mode in ("nearest", "round"):
+        # Compare the signed fractional part before rounding; adding 0.5 to
+        # v can round a representable value just below a tie across the boundary.
+        frac, _ = math.modf(v)
+        r = math.trunc(v)
+        if frac >= 0.5:
+            r += 1
+        elif frac < -0.5 or (mode == "round" and frac == -0.5):
+            r -= 1
     elif mode == "convergent":
         r = round(v)
     else:
