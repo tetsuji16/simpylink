@@ -249,35 +249,60 @@ const RELAY_HELPER: &str = r#"def _relay_mode(mode, u, major, on_switch, off_swi
 
 /// Transport Delay history (#237), emitted only when used.
 const TRANSPORT_DELAY_HELPER: &str = r#"import bisect
+from fractions import Fraction
+
+# Runtime fills this with just the two current segment endpoint identities.
+_DELAY_TIME_KEYS = {}
+
+
+def _delay_time(t):
+    if _DELAY_TIME_KEYS:
+        key = _DELAY_TIME_KEYS.get(t)
+        if key is not None:
+            return key
+    elif START_TIME <= t <= STOP_TIME:
+        # Direct callers do not have a current solver segment. The single-time
+        # scheduler lookup is bounded and preserves the exact emitted tick.
+        points = major_time_points(t, exact=True)
+        if points:
+            return points[0][3]
+    # An unscheduled solver-stage time is the actual emitted float, expressed
+    # as a shortest round-trip decimal without a broad time tolerance.
+    return Fraction(str(t))
+
+
+def _delay_duration(delay):
+    # A duration is not a scheduler instant. Use the compiler's decimal
+    # parameter identity, never the current segment's time keys.
+    decimals = globals().get("SCHEDULE_TIME_DECIMALS", {})
+    return Fraction(decimals.get(delay, str(delay)))
 
 
 def _transport_delay(history, t, delay, initial):
     """Input at t - delay, interpolated linearly between recorded major time steps."""
     times, values = history
-    tq = t - delay
-    tol = _time_tolerance()
-    if not times or tq < times[0] - tol:
+    tq = _delay_time(t) - _delay_duration(delay)
+    if not times or tq < times[0]:
         return initial
     i = bisect.bisect_right(times, tq) - 1
-    if i < 0:
-        return values[0]
-    if i + 1 < len(times) and times[i + 1] - tq <= tol:
-        return values[i + 1]
-    if i + 1 == len(times) or tq - times[i] <= tol:
+    if i + 1 == len(times) or tq == times[i]:
         return values[i]
-    w = (tq - times[i]) / (times[i + 1] - times[i])
+    w = float((tq - times[i]) / (times[i + 1] - times[i]))
     return values[i] + w * (values[i + 1] - values[i])
 
 
 def _transport_delay_record(history, t, delay, u):
     """Record the input of a major time step and drop samples older than needed."""
     times, values = history
-    if times and t <= times[-1] + _time_tolerance():
-        times.pop()
-        values.pop()
-    times.append(t)
-    values.append(u)
-    k = bisect.bisect_right(times, t - delay) - 1
+    t = _delay_time(t)
+    if times and t < times[-1]:
+        raise SimulationError("transport delay history time moved backwards")
+    if times and t == times[-1]:
+        values[-1] = u
+    else:
+        times.append(t)
+        values.append(u)
+    k = bisect.bisect_right(times, t - _delay_duration(delay)) - 1
     if k > 1024:
         del times[:k]
         del values[:k]"#;
@@ -968,6 +993,9 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
             Some(v) => py_float(v)?,
         }
     ));
+    if cfg.auto_span_step {
+        w.line("AUTO_SPAN_STEP = True");
+    }
     w.blank();
     if !ir.variables.is_empty() {
         w.line(&bar);
@@ -1062,6 +1090,10 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
             .iter()
             .flat_map(|&(period, offset)| [period, offset]),
     );
+    schedule_times.extend(ir.blocks.iter().filter_map(|block| match block.kind {
+        IrBlockKind::TransportDelay { delay, .. } if delay > 0.0 => Some(delay),
+        _ => None,
+    }));
     if ir.precise_breakpoints.is_empty() {
         schedule_times.extend(ir.breakpoints.iter().copied());
     }

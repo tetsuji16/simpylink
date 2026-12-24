@@ -53,7 +53,7 @@
 1. 名前が不正なものを `invalid variable name` で報告。
 2. 各定義の `identifiers()` を求め、定義内の名前への依存グラフを作る（定義に無い名前は依存とみなさない＝評価時に unknown identifier になる）。
 3. Kahn 法（名前の辞書順で決定的）で評価順を決め、順に `parse_value_in`。
-4. 循環に入った変数はすべて `cyclic definition (a -> b -> a)`（循環の最小名から辿る）。循環に依存する変数は `depends on an invalid variable 'a'`。
+4. 循環に入った変数はすべて `cyclic definition (a -> b -> a)`（強連結成分の最小名から実在する閉路を辿る。長い閉路は途中を省略し辺数を示す。長い変数名は診断表示のみ省略する）。循環に依存する変数は `depends on an invalid variable 'a'`。
 5. 評価エラーは `VariableError{name, message: ExprError の表示}`。エラーは名前順。1つでもエラーがあれば `Err`。
 
 ### 1.4 評価を使う箇所
@@ -99,9 +99,9 @@ MODEL_VARIABLES = {
 - 骨格の compile は固定ステップを `E_UNSUPPORTED_FEATURE`（`solver '…' is not implemented yet`）で拒否する。
 
 ### 2.2 刻み幅の決定（compile）
-- `fixed_step = Some(h)`：`h > 0` かつ `h <= stop - start`、でなければ `E_INVALID_CONFIG`。
-- `None`（auto）：離散レートがあれば最小周期 `h = min(period)`、無ければ `h = (stop - start) / 50`（Simulink の既定の考え方。未検証）。
-- すべての離散レートの period と offset は h の整数倍（相対許容 1e-9）でなければ `E_SAMPLE_TIME`（`"sample time [Ts, off] of 'X' is not a multiple of the fixed step h"`）。
+- `fixed_step = Some(h)`：`h` が有限の正数で、最短往復10進表現で `h <= stop - start`、でなければ `E_INVALID_CONFIG`。
+- `None`（auto）：離散レートがあれば最小周期 `h = min(period)`、無ければ `h = (stop - start) / 50` を10進整数演算で求める（Simulink の既定の考え方。未検証）。実行時は範囲を正確な50分割とし、丸めで外部イベントに重なる自動積分点はイベントの正確な時刻に統合する。指定刻みや独立イベント間の時刻衝突はエラーのまま。自動刻みが正の有限値として表現できない場合は `E_INVALID_CONFIG`。
+- すべての離散レートの period と offset は評価済み有限値の最短往復10進表現を共通整数スケールに変換し、h の厳密な整数倍（許容誤差なし）でなければ `E_SAMPLE_TIME`（`"sample time [Ts, off] of 'X' is not a multiple of the fixed step h"`）。
 - `FixedDiscrete` で連続状態が 1 つ以上 → `E_INVALID_CONFIG`（`"the discrete solver cannot integrate continuous states; choose ode1..ode5"`）。
 - 決まった h を `IrConfig::fixed_step = Some(h)` に入れる（auto でも具体値）。
 
@@ -205,6 +205,8 @@ pub fn propagate_widths(model: &Model, conn: &Connectivity, lowered: &BTreeMap<B
 ZeroOrderHold はスケジューラのヒット集合を出力計算と状態更新で共有し、該当レートのヒット時だけ入力を通す。ソルバーの中間段や出力だけの時刻では保存値を使い、時刻の許容誤差でヒットを再判定しない。
 
 時間ベース Pulse Generator は、周期・位相・幅の百分率から求めた正確な10進エッジをスケジューラと共有する。幅の百分率は浮動演算で先に100除算せず、立下りを正確に決める。立上りでオン、立下りでオフとし、積分中は区間左端の値を保持する。区間外の未来エッジが float の有限範囲を超えても、現在の有限時刻の評価を失敗させない。
+
+Transport Delay の履歴は主要時刻のスケジューラが生成した厳密な有理数キーを保持する。シミュレーション中は区間両端のキーだけを参照し、中間段で区間端と一致しない時刻は実浮動小数点の最短往復10進表現を使う。直接呼び出された主要時刻はスケジューラの単一時刻照会でキーを得る。遅延量はコンパイラが保持した10進表記から独立した時間量として取得し、区間端の時刻キーとは混同しない。遅延量を引いた照会時刻も厳密に求め、初期値の終了時刻、履歴の同一性と補間区間を許容誤差で曖昧にしない。異なる主要時刻はすべて記録し、同一時刻の再記録だけを置換する。ソルバー中間段では履歴を書き換えず、照会が記録済みの最新点を超える場合は従来通り最後の値を保持する。この保持は有限履歴に基づく近似であり、遅延微分方程式を連続履歴で厳密に解く保証ではない。古い履歴を削る際も補間に必要な直前点を残す。
 
 ## 6. Subsystem の残り（#91）
 

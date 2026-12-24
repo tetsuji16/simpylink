@@ -104,10 +104,6 @@ class SimulationError(Exception):
     """Raised when the simulation cannot continue."""
 
 
-def _time_tolerance():
-    return 1e-9 * max(1.0, abs(START_TIME), abs(STOP_TIME))
-
-
 FIXED_METHODS = ("ode1", "ode2", "ode3", "ode4", "ode5")
 
 # Explicit Runge-Kutta tableaus (DES-07 §2.3): method -> (c, A, b).
@@ -165,8 +161,8 @@ def fixed_step(fun, t, h, x, method):
     return out
 
 
-def major_time_points(at_time=None):
-    """Return a sorted list of (t, is_output, hit_rate_indices)."""
+def major_time_points(at_time=None, exact=False):
+    """Return sorted (t, is_output, hit_rate_indices), plus exact tick when requested."""
     # Treat configured decimal grid values as exact until each tick is emitted.
     # This aligns 3 * 0.1 with 2 * 0.15 without flattening nearby valid ticks.
     from fractions import Fraction
@@ -178,7 +174,9 @@ def major_time_points(at_time=None):
         values.append(FIXED_STEP)
     decimals = globals().get("SCHEDULE_TIME_DECIMALS", {})
     fractions = {v: Fraction(decimals.get(v, str(v))) for v in values}
-    scale = math.lcm(*(r.denominator for r in fractions.values()))
+    auto_span = FIXED_STEP is not None and globals().get("AUTO_SPAN_STEP", False)
+    auto_step = (fractions[STOP_TIME] - fractions[START_TIME]) / 50 if auto_span else None
+    scale = math.lcm(*(r.denominator for r in fractions.values()), auto_step.denominator if auto_span else 1)
     ticks = {v: r.numerator * (scale // r.denominator) for v, r in fractions.items()}
     start, stop = ticks[START_TIME], ticks[STOP_TIME]
 
@@ -215,14 +213,35 @@ def major_time_points(at_time=None):
     events.extend((ticks[t], "break", None) for t in breakpoints if start <= ticks[t] <= stop and (at_time is None or at_time == float(t)))
     for index, (period, offset) in enumerate(DISCRETE_RATES):
         events.extend((t, "hit", index) for t in grid(ticks[offset], ticks[period]))
-    if FIXED_STEP is not None:
+    if auto_span:
+        # Automatic grid points are integration subdivisions, not user events.
+        # If one rounds onto a semantic event, retain that event's exact identity.
+        # Genuine collisions between user events or explicit fixed steps still fail.
+        occupied = {tick / scale for tick, _, _ in events}
+        step = auto_step.numerator * (scale // auto_step.denominator)
+        # Distinct automatic subdivisions may also round to the same float.
+        # Keep the exact tick nearest that binary float; on a tie keep the
+        # earlier tick. The integer distance has a common denominator for
+        # every candidate of this float, so no floating tolerance is needed.
+        nearest = {}
+        for k in range(51):
+            tick = start + k * step
+            value = tick / scale
+            if (at_time is not None and value != at_time) or value in occupied:
+                continue
+            num, den = value.as_integer_ratio()
+            candidate = (abs(tick * den - num * scale), tick)
+            if value not in nearest or candidate < nearest[value]:
+                nearest[value] = candidate
+        events.extend((tick, "step", None) for _, tick in nearest.values())
+    elif FIXED_STEP is not None:
         events.extend((t, "step", None) for t in grid(start, ticks[FIXED_STEP]))
     events.sort(key=lambda e: e[0])
     points = []
     previous_tick = None
     for tick, kind, index in events:
         if tick == previous_tick:
-            t, is_output, hits = points[-1]
+            t, is_output, hits = points[-1][:3]
         else:
             t = tick / scale
             if points and t == points[-1][0]:
@@ -234,7 +253,8 @@ def major_time_points(at_time=None):
             is_output = True
         if kind == "hit" and index not in hits:
             hits = hits + (index,)
-        points[-1] = (t, is_output, hits)
+        point = (t, is_output, hits)
+        points[-1] = (*point, Fraction(tick, scale)) if exact else point
     return points
 
 
@@ -301,28 +321,40 @@ def simulate():
     d = np.array(D0, dtype=float)
     times = []
     rows = []
-    points = major_time_points()
-    for i, (t, is_output, hits) in enumerate(points):
-        y = compute_outputs(t, x, d, t, hits)
-        if is_output:
-            times.append(t)
-            rows.append(log_values(y))
-        if hits:
-            d = update_discrete_states(t, x, d, y, hits)
-        if i + 1 < len(points) and NUM_CONT_STATES > 0:
-            t_next = points[i + 1][0]
-            d_hold = d
-            if SOLVER in FIXED_METHODS:
-                x = fixed_step(
-                    lambda tt, xx: compute_derivatives(tt, xx, d_hold, t),
-                    t,
-                    t_next - t,
-                    x,
-                    SOLVER,
-                )
-            elif SOLVER != "discrete":
-                x = integrate_interval(t, t_next, x, d_hold)
-    return np.array(times, dtype=float), np.array(rows, dtype=float).reshape(len(times), len(LOG_CHANNELS))
+    delay_keys = globals().get("_DELAY_TIME_KEYS")
+    points = major_time_points(exact=delay_keys is not None)
+    try:
+        for i, point in enumerate(points):
+            t, is_output, hits = point[:3]
+            if delay_keys is not None:
+                delay_keys.clear()
+                delay_keys[t] = point[3]
+                if i + 1 < len(points):
+                    next_point = points[i + 1]
+                    delay_keys[next_point[0]] = next_point[3]
+            y = compute_outputs(t, x, d, t, hits)
+            if is_output:
+                times.append(t)
+                rows.append(log_values(y))
+            if hits:
+                d = update_discrete_states(t, x, d, y, hits)
+            if i + 1 < len(points) and NUM_CONT_STATES > 0:
+                t_next = points[i + 1][0]
+                d_hold = d
+                if SOLVER in FIXED_METHODS:
+                    x = fixed_step(
+                        lambda tt, xx: compute_derivatives(tt, xx, d_hold, t),
+                        t,
+                        t_next - t,
+                        x,
+                        SOLVER,
+                    )
+                elif SOLVER != "discrete":
+                    x = integrate_interval(t, t_next, x, d_hold)
+        return np.array(times, dtype=float), np.array(rows, dtype=float).reshape(len(times), len(LOG_CHANNELS))
+    finally:
+        if delay_keys is not None:
+            delay_keys.clear()
 
 
 def _format_number(value):

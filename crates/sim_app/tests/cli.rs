@@ -177,8 +177,14 @@ fn run_command() {
     );
     assert!(so.contains("simulation finished: 5 samples, t = 0 .. 2"));
     assert!(so.contains("  Scope/1: min 0, max 6, final 6"));
-    assert!(d.path().join("results.csv").exists());
+    let csv = d.path().join("results.csv");
+    let meta = d.path().join("results.meta.json");
+    let csv_before = std::fs::read(&csv).unwrap();
+    let meta_before = std::fs::read(&meta).unwrap();
     assert!(!d.path().join("step_gain_scope.py").exists());
+
+    // An existing pair is deliberately not overwritten, even when the
+    // second run requests that its generated script be retained.
     let o = bin()
         .arg("run")
         .arg(fx("step_gain_scope"))
@@ -187,25 +193,58 @@ fn run_command() {
         .arg("--keep-script")
         .output()
         .unwrap();
-    assert_eq!(o.status.code(), Some(0));
-    assert!(d.path().join("step_gain_scope.py").exists());
-    let o = bin()
-        .arg("run")
-        .arg(fx("algebraic_loop"))
-        .arg("--out-dir")
-        .arg(d.path())
-        .output()
-        .unwrap();
-    assert_eq!(o.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert_eq!(o.status.code(), Some(4), "{stderr}");
+    assert!(stderr.contains("output already exists"), "{stderr}");
+    assert!(stderr.contains("choose a new --out-dir"), "{stderr}");
+    assert_eq!(std::fs::read(&csv).unwrap(), csv_before);
+    assert_eq!(std::fs::read(&meta).unwrap(), meta_before);
+    assert!(!d.path().join("step_gain_scope.py").exists());
+
+    let keep = tempfile::tempdir().unwrap();
     let o = bin()
         .arg("run")
         .arg(fx("step_gain_scope"))
         .arg("--out-dir")
-        .arg(d.path())
+        .arg(keep.path())
+        .arg("--keep-script")
+        .output()
+        .unwrap();
+    let so = String::from_utf8_lossy(&o.stdout);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{so}{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(so.contains("simulation finished: 5 samples, t = 0 .. 2"));
+    assert!(so.contains("  Scope/1: min 0, max 6, final 6"));
+    assert!(keep.path().join("results.csv").is_file());
+    assert!(keep.path().join("results.meta.json").is_file());
+    assert!(keep.path().join("step_gain_scope.py").is_file());
+
+    let invalid = tempfile::tempdir().unwrap();
+    let o = bin()
+        .arg("run")
+        .arg(fx("algebraic_loop"))
+        .arg("--out-dir")
+        .arg(invalid.path())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(3));
+    assert!(!invalid.path().join("results.csv").exists());
+
+    let missing_python = tempfile::tempdir().unwrap();
+    let o = bin()
+        .arg("run")
+        .arg(fx("step_gain_scope"))
+        .arg("--out-dir")
+        .arg(missing_python.path())
         .args(["--python", "/missing/python"])
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(5));
+    assert!(!missing_python.path().join("results.csv").exists());
     let o = bin().arg("check-python").output().unwrap();
     assert_eq!(o.status.code(), Some(0));
     assert_eq!(String::from_utf8_lossy(&o.stdout).lines().count(), 3);

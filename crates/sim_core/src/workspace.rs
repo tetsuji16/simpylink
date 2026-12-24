@@ -7,7 +7,7 @@
 //! Definitions are evaluated in dependency order; cycles, unknown identifiers and
 //! dependencies on broken variables are reported per variable (#155, DES-07 §1.3).
 use crate::expr::{identifiers, parse_value_in, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Names that cannot be used as variables (built-in constants of the expression language).
 pub const RESERVED_NAMES: &[&str] = &["pi", "inf", "Inf", "eps", "NaN", "nan", "true", "false"];
@@ -26,6 +26,23 @@ pub struct VariableError {
     pub name: String,
     /// Human-readable reason (English, lower-case first letter).
     pub message: String,
+}
+
+// Diagnostic labels are repeated across dependent errors. Bound their rendered
+// size independently of the original identifier stored in VariableError::name.
+const MAX_DIAGNOSTIC_NAME_BYTES: usize = 20;
+fn diagnostic_name(name: &str) -> String {
+    if name.len() <= MAX_DIAGNOSTIC_NAME_BYTES {
+        name.to_owned()
+    } else {
+        // Valid workspace names are ASCII. This also handles arbitrary Unicode
+        // safely should this helper gain a caller with an unvalidated name.
+        let mut end = MAX_DIAGNOSTIC_NAME_BYTES - '…'.len_utf8();
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
+        format!("{}…", &name[..end])
+    }
 }
 
 impl Workspace {
@@ -107,7 +124,7 @@ impl Workspace {
             if let Some(bad) = d.iter().find(|x| errors.contains_key(**x)) {
                 errors.insert(
                     n.to_string(),
-                    format!("depends on an invalid variable '{bad}'"),
+                    format!("depends on an invalid variable '{}'", diagnostic_name(bad)),
                 );
             } else if let Some(expr) = defs.get(n) {
                 match parse_value_in(expr, &ws) {
@@ -133,44 +150,104 @@ impl Workspace {
                 .map(|d| d.iter().copied().filter(|x| rest.contains(x)).collect())
                 .unwrap_or_default()
         };
-        let reaches = |from: &str, to: &str| -> bool {
-            let mut seen = BTreeSet::new();
-            let mut stack = edges(from);
-            while let Some(x) = stack.pop() {
-                if x == to {
-                    return true;
-                }
-                if seen.insert(x) {
-                    stack.extend(edges(x));
+        // Iterative Kosaraju: visit each remaining dependency edge only
+        // in its forward/reverse passes, rather than searching from every pair.
+        let mut seen = BTreeSet::new();
+        let mut finish = Vec::new();
+        for &start in &rest {
+            let mut stack = vec![(start, false)];
+            while let Some((n, expanded)) = stack.pop() {
+                if expanded {
+                    finish.push(n);
+                } else if seen.insert(n) {
+                    stack.push((n, true));
+                    stack.extend(edges(n).into_iter().rev().map(|next| (next, false)));
                 }
             }
-            false
-        };
-        let on_cycle: BTreeSet<&str> = rest.iter().copied().filter(|n| reaches(n, n)).collect();
-        // Strongly connected components of the cycle members, each named by its
-        // smallest member and drawn by following the smallest next member.
-        for n in &on_cycle {
-            let comp: BTreeSet<&str> = on_cycle
-                .iter()
-                .copied()
-                .filter(|m| m == n || (reaches(n, m) && reaches(m, n)))
-                .collect();
-            let Some(&start) = comp.iter().next() else {
+        }
+        let mut seen = BTreeSet::new();
+        let mut on_cycle = BTreeSet::new();
+        for start in finish.into_iter().rev() {
+            if !seen.insert(start) {
                 continue;
-            };
-            let mut path = vec![start];
-            let mut cur = start;
-            while let Some(next) = edges(cur).into_iter().find(|x| comp.contains(x)) {
-                path.push(next);
-                if next == start || path.len() > comp.len() + 1 {
-                    break;
-                }
-                cur = next;
             }
-            errors.insert(
-                n.to_string(),
-                format!("cyclic definition ({})", path.join(" -> ")),
-            );
+            let mut component = BTreeSet::new();
+            let mut stack = vec![start];
+            while let Some(n) = stack.pop() {
+                component.insert(n);
+                for &next in users.get(n).into_iter().flatten() {
+                    if rest.contains(next) && seen.insert(next) {
+                        stack.push(next);
+                    }
+                }
+            }
+            let start = *component.first().expect("nonempty component");
+            if component.len() == 1 && !edges(start).contains(&start) {
+                continue;
+            }
+            // Reverse BFS from the smallest member gives a deterministic route
+            // back to it, including when a different member has a self-loop.
+            let mut next_to_start = BTreeMap::new();
+            next_to_start.insert(start, start);
+            let mut queue = VecDeque::from([start]);
+            while let Some(n) = queue.pop_front() {
+                for &previous in users.get(n).into_iter().flatten() {
+                    if component.contains(previous) && !next_to_start.contains_key(previous) {
+                        next_to_start.insert(previous, n);
+                        queue.push_back(previous);
+                    }
+                }
+            }
+            let first = edges(start)
+                .into_iter()
+                .find(|n| component.contains(n) && (*n != start || component.len() == 1))
+                .expect("cyclic component has an internal edge");
+            let mut path = vec![start];
+            let mut cur = first;
+            while cur != start {
+                path.push(cur);
+                cur = next_to_start[cur];
+            }
+            path.push(start);
+            // A full witness copied into every error would itself require
+            // quadratic memory for a long ring. Keep small diagnostics exact.
+            const MAX_PATH_NAMES: usize = 16;
+            let mut names_abbreviated = false;
+            let mut display = |name: &str| {
+                names_abbreviated |= name.len() > MAX_DIAGNOSTIC_NAME_BYTES;
+                diagnostic_name(name)
+            };
+            let path_abbreviated = path.len() > MAX_PATH_NAMES;
+            let rendered = if path_abbreviated {
+                let prefix = path[..MAX_PATH_NAMES - 1]
+                    .iter()
+                    .map(|n| display(n))
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+                format!("{prefix} -> ... -> {}", display(start))
+            } else {
+                path.iter()
+                    .map(|n| display(n))
+                    .collect::<Vec<_>>()
+                    .join(" -> ")
+            };
+            let message = if path_abbreviated || names_abbreviated {
+                format!(
+                    "cyclic definition ({rendered}; {} edges{})",
+                    path.len() - 1,
+                    if names_abbreviated {
+                        ", names abbreviated"
+                    } else {
+                        ""
+                    }
+                )
+            } else {
+                format!("cyclic definition ({rendered})")
+            };
+            for n in component {
+                on_cycle.insert(n);
+                errors.insert(n.to_string(), message.clone());
+            }
         }
         for n in rest.iter().filter(|n| !on_cycle.contains(*n)) {
             let bad = deps
@@ -183,7 +260,7 @@ impl Workspace {
                 .unwrap_or(n);
             errors.insert(
                 n.to_string(),
-                format!("depends on an invalid variable '{bad}'"),
+                format!("depends on an invalid variable '{}'", diagnostic_name(bad)),
             );
         }
         if errors.is_empty() {
@@ -404,6 +481,126 @@ mod tests {
         assert_eq!(msg(&e, "b"), "depends on an invalid variable 'a'");
         // Errors come sorted by name.
         assert_eq!(e[0].name, "a");
+    }
+
+    #[test]
+    fn cyclic_definition_reports_a_real_closed_path() {
+        let e = Workspace::from_definitions(&defs(&[
+            ("a", "b"),
+            ("b", "b+c"),
+            ("c", "a"),
+            ("dependent", "a+1"),
+        ]))
+        .unwrap_err();
+        for name in ["a", "b", "c"] {
+            assert_eq!(msg(&e, name), "cyclic definition (a -> b -> c -> a)");
+        }
+        assert_eq!(msg(&e, "dependent"), "depends on an invalid variable 'a'");
+    }
+
+    #[test]
+    fn cycle_classification_matches_exhaustive_three_node_graphs() {
+        let names = ["a", "b", "c"];
+        for mask in 0u16..512 {
+            let mut reach = [[false; 3]; 3];
+            let mut defs = BTreeMap::new();
+            for i in 0..3 {
+                let mut terms = vec![];
+                for j in 0..3 {
+                    if mask & (1 << (i * 3 + j)) != 0 {
+                        reach[i][j] = true;
+                        terms.push(names[j]);
+                    }
+                }
+                defs.insert(
+                    names[i].into(),
+                    if terms.is_empty() {
+                        "1".into()
+                    } else {
+                        terms.join("+")
+                    },
+                );
+            }
+            let direct = reach;
+            for k in 0..3 {
+                for i in 0..3 {
+                    for j in 0..3 {
+                        reach[i][j] |= reach[i][k] && reach[k][j];
+                    }
+                }
+            }
+            let evaluated = Workspace::from_definitions(&defs);
+            let errors = evaluated.err().unwrap_or_default();
+            for i in 0..3 {
+                let m = msg(&errors, names[i]);
+                if reach[i][i] {
+                    assert!(m.starts_with("cyclic definition ("), "mask {mask}: {m}");
+                    let path: Vec<_> = m
+                        .trim_start_matches("cyclic definition (")
+                        .trim_end_matches(')')
+                        .split(" -> ")
+                        .collect();
+                    assert_eq!(path.first(), path.last(), "mask {mask}: {m}");
+                    for edge in path.windows(2) {
+                        let src = names.iter().position(|n| *n == edge[0]).unwrap();
+                        let dst = names.iter().position(|n| *n == edge[1]).unwrap();
+                        assert!(direct[src][dst], "mask {mask}: {m}");
+                    }
+                } else if (0..3).any(|j| reach[i][j] && reach[j][j]) {
+                    assert!(
+                        m.starts_with("depends on an invalid variable"),
+                        "mask {mask}: {m}"
+                    );
+                } else {
+                    assert!(m.is_empty(), "mask {mask}: {m}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn large_ring_keeps_diagnostics_bounded_and_does_not_recurse() {
+        let count = 10_000;
+        let definitions: BTreeMap<_, _> = (0..count)
+            .map(|i| (format!("v{i:05}"), format!("v{:05}", (i + 1) % count)))
+            .collect();
+        let errors = Workspace::from_definitions(&definitions).unwrap_err();
+        assert_eq!(errors.len(), count);
+        assert!(errors.iter().all(|e| e.message.len() < 256));
+        assert!(errors[0].message.ends_with("; 10000 edges)"));
+    }
+
+    #[test]
+    fn large_cycle_with_long_identifier_bounds_rendered_diagnostic_bytes() {
+        let count = 1_000;
+        let long_name = format!("a{}", "x".repeat(100_000));
+        let names: Vec<_> = std::iter::once(long_name.clone())
+            .chain((1..count).map(|i| format!("v{i:05}")))
+            .collect();
+        let definitions: BTreeMap<_, _> = (0..count)
+            .map(|i| (names[i].clone(), names[(i + 1) % count].clone()))
+            .collect();
+        let mut definitions = definitions;
+        definitions.insert("zzdependent".into(), long_name.clone());
+        let errors = Workspace::from_definitions(&definitions).unwrap_err();
+        assert_eq!(errors.len(), count + 1);
+        assert_eq!(errors[0].name, long_name);
+        assert!(errors
+            .last()
+            .unwrap()
+            .message
+            .starts_with("depends on an invalid variable 'a"));
+        assert!(errors.iter().all(|e| e.message.len() <= 512));
+        assert!(errors[0]
+            .message
+            .ends_with("; 1000 edges, names abbreviated)"));
+        assert!(errors[0].message.contains("…"));
+        let two = Workspace::from_definitions(&defs(&[(&long_name, "b"), ("b", &long_name)]))
+            .unwrap_err();
+        assert!(two
+            .iter()
+            .all(|e| e.message.ends_with("; 2 edges, names abbreviated)")));
+        assert!(two.iter().all(|e| e.message.len() <= 512));
     }
 
     /// #158 §H.
