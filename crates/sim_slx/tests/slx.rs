@@ -711,6 +711,33 @@ fn a_broken_required_part_is_an_xml_error() {
 }
 
 #[test]
+fn deep_required_xml_fails_safely_and_optional_bytes_are_preserved() {
+    let deep = format!("{}{}", "<A>".repeat(257), "</A>".repeat(257));
+    let root = br#"<System/>"#;
+    let optional = "simulink/metadata/extra.xml";
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+        (optional, deep.as_bytes()),
+    ]);
+    let imp = read_slx_bytes(&z, "optional").unwrap();
+    assert!(imp
+        .report
+        .warnings
+        .iter()
+        .any(|w| w.contains(optional) && w.contains("depth limit 256")));
+    let out = read_package(&write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap()).unwrap();
+    assert_eq!(out.part(optional).unwrap().data, deep.as_bytes());
+    let bad_root = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", deep.as_bytes()),
+    ]);
+    assert!(
+        matches!(read_slx_bytes(&bad_root,"required"), Err(SlxError::Xml {part, message}) if part == "simulink/systems/system_root.xml" && message.contains("depth limit 256"))
+    );
+}
+
+#[test]
 fn a_broken_optional_part_becomes_a_warning() {
     let root = br#"<System><Block BlockType="Gain" Name="G" SID="1"><P Name="Gain">2</P></Block></System>"#;
     let z = make_zip(&[
