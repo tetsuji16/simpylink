@@ -202,7 +202,7 @@ pub fn propagate_widths(model: &Model, conn: &Connectivity, lowered: &BTreeMap<B
 | #173 | Lookup_n-D（1-D のみ） |
 | #174 | Delay, DiscreteTransferFcn（Memory は時間進行の方式と合わないため保留） |
 
-離散ブロックの「サンプルヒット時に入力をそのまま出す」挙動（ZeroOrderHold 等）は、`compute_outputs` がヒット情報を持たないため、**モデル固有部に** ヘルパー `_sample_hit(t, period, offset)`（許容 `_time_tolerance()`）を、使うブロックがあるときだけ出力して判定する（ランタイムは変えない）。
+ZeroOrderHold はスケジューラのヒット集合を出力計算と状態更新で共有し、該当レートのヒット時だけ入力を通す。ソルバーの中間段や出力だけの時刻では保存値を使い、時刻の許容誤差でヒットを再判定しない。
 
 ## 6. Subsystem の残り（#91）
 
