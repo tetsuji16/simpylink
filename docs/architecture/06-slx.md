@@ -45,6 +45,7 @@ Model + PreservedData ──[L5 unmap]──> SlxRawModel ──[L6 xml write]�
 3. **データ損失の警告**：インポート時に `ImportReport { unsupported_blocks, unsupported_params, dropped: Vec<String>, warnings }` を作り GUI に一覧表示。「Preserved（往復で保持）」「Dropped（失われる）」を区別。
 4. **互換判定の段階**：(a) 構造解析成功 (b) simpylink 上で同じ数値結果 (c) 書き出したファイルを R2026b が警告なく開ける (d) R2026b でのシミュレーション結果一致。**(c)(d) を満たすまで「双方向互換」と表記しない。**
 5. MDL（テキスト形式）は M6 以降の別 Issue。
+6. **階層の安全な読込（#283）**：内部 `System Ref` の循環は参照パートの経路とブロック SID を示すエラーで拒否し、途中のモデルを返さない。参照欠落は従来の警告、完了済みパートへの共有参照は循環とは区別する。ZIP の上限とは別に、展開後の System は最大深さ64（ルートを含む）、10万 System、100万ブロックを許容する。これらは simpylink の保護上限であり、Simulink の仕様値ではない。
 
 ## 4. 新リリース対応プロセス
 Simulink の新リリース（例 R2027a）公開時は、#97 のテンプレートで差分調査 Issue を作成し、構造差分があれば個別 Issue を追加する。

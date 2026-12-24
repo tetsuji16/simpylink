@@ -1763,3 +1763,185 @@ fn empty_and_other_control_names_are_diagnosed_separately() {
     assert_eq!(block_name(&reread.model, 3), Some("A\rB"));
     assert_eq!(block_name(&reread.model, 4), Some("A\u{2028}B"));
 }
+
+#[test]
+fn cyclic_system_references_are_rejected_without_crashing() {
+    // Keep a potentially stack-overflowing import isolated from the suite.
+    if std::env::var_os("SIMPYLINK_SLX_CYCLE_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "cyclic_system_references_are_rejected_without_crashing",
+                "--nocapture",
+            ])
+            .env("SIMPYLINK_SLX_CYCLE_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "cycle child failed: {:?}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let root = br#"<System><Block BlockType="SubSystem" Name="A" SID="1"><System Ref="system_1"/></Block></System>"#;
+    let cycle = br#"<System><Block BlockType="SubSystem" Name="B" SID="2"><System Ref="system_1"/></Block></System>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+        ("simulink/systems/system_1.xml", cycle),
+    ]);
+    let result = read_slx_bytes(&z, "cycle");
+    assert!(
+        matches!(result, Err(SlxError::Unsupported(ref message)) if message.contains("cyclic") && message.contains("system_1.xml")),
+        "{result:?}"
+    );
+}
+
+fn reference_package(systems: &[(&str, &str)]) -> Vec<u8> {
+    let names: Vec<_> = systems
+        .iter()
+        .map(|(name, _)| format!("simulink/systems/{name}.xml"))
+        .collect();
+    let mut entries = vec![("[Content_Types].xml", CT)];
+    entries.extend(
+        names
+            .iter()
+            .zip(systems)
+            .map(|(name, (_, xml))| (name.as_str(), xml.as_bytes())),
+    );
+    make_zip(&entries)
+}
+
+#[test]
+fn indirect_root_and_mutual_reference_cycles_report_the_path() {
+    let root = r#"<System><Block BlockType="SubSystem" Name="A" SID="1"><System Ref="system_a"/></Block></System>"#;
+    let a = r#"<System><Block BlockType="SubSystem" Name="B" SID="2"><System Ref="system_b"/></Block></System>"#;
+    for (target, path) in [
+        ("system_root", "system_root.xml"),
+        ("system_a", "system_a.xml"),
+    ] {
+        let b = format!(
+            r#"<System><Block BlockType="SubSystem" Name="C" SID="3"><System Ref="{target}"/></Block></System>"#
+        );
+        let z = reference_package(&[("system_root", root), ("system_a", a), ("system_b", &b)]);
+        let Err(SlxError::Unsupported(message)) = read_slx_bytes(&z, "cycle") else {
+            panic!("expected cycle diagnostic");
+        };
+        assert!(message.contains("cyclic system reference"), "{message}");
+        assert!(
+            message.contains("system_a.xml -> simulink/systems/system_b.xml"),
+            "{message}"
+        );
+        assert!(message.ends_with(path), "{message}");
+    }
+}
+
+#[test]
+fn shared_reference_is_not_a_cycle_and_missing_reference_keeps_warning() {
+    let root = r#"<System><Block BlockType="SubSystem" Name="A" SID="1"><System Ref="system_a"/></Block><Block BlockType="SubSystem" Name="B" SID="2"><System Ref="system_a"/></Block><Block BlockType="SubSystem" Name="M" SID="3"><System Ref="system_missing"/></Block></System>"#;
+    let z = reference_package(&[("system_root", root), ("system_a", "<System/>")]);
+    let imp = read_slx_bytes(&z, "shared").unwrap();
+    assert_eq!(imp.model.root.blocks.len(), 3);
+    assert!(imp.model.root.blocks.iter().all(|b| b.system.is_some()));
+    assert!(imp
+        .report
+        .warnings
+        .iter()
+        .any(|w| w.contains("system_missing.xml not found")));
+    assert_eq!(
+        write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap(),
+        write_package(&imp.preserved.package).unwrap()
+    );
+}
+
+fn chain_package(depth: usize, multiply: bool) -> Vec<u8> {
+    let mut systems = Vec::new();
+    for k in 0..depth {
+        let name = if k == 0 {
+            "system_root".to_owned()
+        } else {
+            format!("system_{k}")
+        };
+        let xml = if k + 1 == depth {
+            "<System/>".to_owned()
+        } else {
+            let item = |n| {
+                format!(
+                    r#"<Block BlockType="SubSystem" Name="S{n}" SID="{n}"><System Ref="system_{}"/></Block>"#,
+                    k + 1
+                )
+            };
+            format!(
+                "<System>{}{}</System>",
+                item(k * 2 + 1),
+                if multiply {
+                    item(k * 2 + 2)
+                } else {
+                    String::new()
+                }
+            )
+        };
+        systems.push((name, xml));
+    }
+    let refs: Vec<_> = systems
+        .iter()
+        .map(|(n, x)| (n.as_str(), x.as_str()))
+        .collect();
+    reference_package(&refs)
+}
+
+#[test]
+fn bounded_subsystem_depth_and_shared_expansion_are_checked_before_mapping() {
+    if std::env::var_os("SIMPYLINK_SLX_DEPTH_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "bounded_subsystem_depth_and_shared_expansion_are_checked_before_mapping",
+                "--nocapture",
+            ])
+            .env("SIMPYLINK_SLX_DEPTH_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "depth child failed: {:?}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    // Depth at the documented bound is valid; one greater is rejected before
+    // mapping. A small package whose two references at each level share a
+    // child would otherwise grow exponentially into the in-memory tree.
+    assert!(read_slx_bytes(&chain_package(64, false), "depth").is_ok());
+    let result = read_slx_bytes(&chain_package(65, false), "depth");
+    assert!(
+        matches!(result, Err(SlxError::Unsupported(ref m)) if m.contains("depth limit 64")),
+        "{result:?}"
+    );
+    let result = read_slx_bytes(&chain_package(18, true), "expanded");
+    assert!(
+        matches!(result, Err(SlxError::Unsupported(ref m)) if m.contains("expanded system hierarchy")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn legacy_inline_system_part_cycle_is_rejected() {
+    let root = br#"<ModelInformation><Model Name="M"><System><Block BlockType="SubSystem" Name="Inline" SID="1"><System><Block BlockType="SubSystem" Name="Ref" SID="2"><System Ref="system_a"/></Block></System></Block></System></Model></ModelInformation>"#;
+    let a = br#"<System><Block BlockType="SubSystem" Name="A" SID="3"><System Ref="system_a"/></Block></System>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/blockdiagram.xml", root),
+        ("simulink/systems/system_a.xml", a),
+    ]);
+    let Err(SlxError::Unsupported(message)) = read_slx_bytes(&z, "cycle") else {
+        panic!("expected cycle diagnostic");
+    };
+    assert!(message.contains("block SID 3"), "{message}");
+    assert!(message.contains("simulink/blockdiagram.xml -> simulink/systems/system_a.xml -> simulink/systems/system_a.xml"), "{message}");
+}
