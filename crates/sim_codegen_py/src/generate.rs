@@ -1049,6 +1049,38 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         let values: Vec<_> = ir.precise_breakpoints.iter().map(|v| py_str(v)).collect();
         w.line(&format!("SCHEDULE_BREAKPOINTS = [{}]", values.join(", ")));
     }
+    // Rust and Python can choose different shortest decimals for the same
+    // binary float at a tie. Keep the compiler's decimal grid authoritative.
+    let mut schedule_times = vec![
+        ir.config.start_time,
+        ir.config.stop_time,
+        ir.config.output_step,
+    ];
+    schedule_times.extend(ir.config.fixed_step);
+    schedule_times.extend(
+        ir.discrete_rates
+            .iter()
+            .flat_map(|&(period, offset)| [period, offset]),
+    );
+    if ir.precise_breakpoints.is_empty() {
+        schedule_times.extend(ir.breakpoints.iter().copied());
+    }
+    schedule_times.sort_by(f64::total_cmp);
+    schedule_times.dedup();
+    let exact: R<Vec<String>> = schedule_times
+        .iter()
+        .map(|&time| {
+            Ok(format!(
+                "{}: {}",
+                py_float(time)?,
+                py_str(&time.to_string())
+            ))
+        })
+        .collect();
+    w.line(&format!(
+        "SCHEDULE_TIME_DECIMALS = {{{}}}",
+        exact?.join(", ")
+    ));
     w.line(&format!("NUM_ZERO_CROSSINGS = {}", ir.zero_crossings.len()));
     if ir.logs.is_empty() {
         w.line("LOG_CHANNELS = []");

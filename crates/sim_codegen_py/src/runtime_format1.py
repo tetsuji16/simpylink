@@ -79,7 +79,8 @@ def major_time_points(at_time=None):
     values.extend(v for rate in DISCRETE_RATES for v in rate)
     if FIXED_STEP is not None:
         values.append(FIXED_STEP)
-    fractions = {v: Fraction(str(v)) for v in values}
+    decimals = globals().get("SCHEDULE_TIME_DECIMALS", {})
+    fractions = {v: Fraction(decimals.get(v, str(v))) for v in values}
     scale = math.lcm(*(r.denominator for r in fractions.values()))
     ticks = {v: r.numerator * (scale // r.denominator) for v, r in fractions.items()}
     start, stop = ticks[START_TIME], ticks[STOP_TIME]

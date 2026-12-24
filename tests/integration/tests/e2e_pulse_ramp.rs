@@ -219,3 +219,32 @@ fn initial_state_is_computed_before_rounding_prior_edges() {
         assert_close(&r.channels[0].values, &[2.0, 2.0], 0.0);
     }
 }
+
+#[test]
+fn pulse_at_cross_language_decimal_tie_uses_one_grid_identity() {
+    // Rust prints the binary value ending in .625 as .63, Python as .62.
+    // The compiler's exact decimal phase and output clock must be identical.
+    for (start, delay) in [
+        (270323614415810.63, "270323614415810.63"),
+        (-270323614415810.63, "-270323614415810.63"),
+    ] {
+        for solver in [
+            sim_core::model::SolverKind::Auto,
+            sim_core::model::SolverKind::Ode4,
+        ] {
+            let mut m = pulse_only(
+                start,
+                start + 100000000.0,
+                50000000.0,
+                delay,
+                "100000000",
+                "50",
+            );
+            m.config.solver = solver;
+            m.config.fixed_step = solver.is_fixed_step().then_some(50000000.0);
+            let r = simulate_model(&m).unwrap();
+            assert_eq!(r.time, vec![start, start + 50000000.0, start + 100000000.0]);
+            assert_close(&r.channels[0].values, &[2.0, 0.0, 2.0], 0.0);
+        }
+    }
+}
