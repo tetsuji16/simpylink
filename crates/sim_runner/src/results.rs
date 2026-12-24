@@ -1,6 +1,7 @@
 //! results.csv + results.meta.json loader.
 use crate::types::*;
 use serde::Deserialize;
+use std::io::Read;
 use std::path::Path;
 
 /// Name of the results table written by the generated script.
@@ -8,18 +9,62 @@ pub const RESULTS_CSV: &str = "results.csv";
 /// Name of the results metadata written by the generated script.
 pub const RESULTS_META: &str = "results.meta.json";
 
-/// Reads one result file, telling "not written" apart from "cannot be read" (#207).
-fn read_result_file(path: &Path, name: &str) -> Result<String, ResultsError> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            Err(ResultsError::Missing(name.into()))
+/// A result must be an ordinary file, not a link, pipe, device or directory.
+fn regular_file(metadata: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT, including junctions and other redirects.
+        if metadata.file_attributes() & 0x400 != 0 {
+            return false;
         }
-        Err(e) => Err(ResultsError::Io {
-            path: path.display().to_string(),
-            message: e.to_string(),
-        }),
     }
+    metadata.is_file()
+}
+
+/// Reads one result file, telling "not written" apart from "cannot be read" (#207).
+/// Check the named entry before opening (especially pipes), then read the same
+/// opened file after validating its type. On Unix O_NONBLOCK/O_NOFOLLOW also
+/// prevent a concurrent replacement with a pipe or symlink from blocking or
+/// redirecting the open.
+fn read_result_file(path: &Path, name: &str) -> Result<String, ResultsError> {
+    let io_error = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ResultsError::Missing(name.into())
+        } else {
+            ResultsError::Io {
+                path: path.display().to_string(),
+                message: e.to_string(),
+            }
+        }
+    };
+    let nonregular = || ResultsError::Io {
+        path: path.display().to_string(),
+        message: "expected a regular result file (not a link or special file)".into(),
+    };
+    if !regular_file(&std::fs::symlink_metadata(path).map_err(io_error)?) {
+        return Err(nonregular());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT: open the entry, not its symlink target.
+        options.custom_flags(0x00200000);
+    }
+    let mut file = options.open(path).map_err(io_error)?;
+    if !regular_file(&file.metadata().map_err(io_error)?) {
+        return Err(nonregular());
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(io_error)?;
+    Ok(text)
 }
 
 /// results.meta.json.
