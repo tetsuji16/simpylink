@@ -124,3 +124,83 @@ fn fixed_step_diagnostic_names_the_distinct_incompatible_rate() {
         .any(|d| d.location.block == Some(BlockId(5))
             && d.message.contains(&format!("of '{}'", expected))));
 }
+
+fn fixed_delays(first: &str, second: &str, h: f64) -> Model {
+    let mut model = two_delays(first, second);
+    model.config.solver = SolverKind::FixedDiscrete;
+    model.config.fixed_step = Some(h);
+    model
+}
+
+fn assert_rejected_rate(model: &Model, sid: u32) {
+    let err = compile(model).expect_err("incompatible decimal sample time must be rejected");
+    assert!(
+        err.diagnostics
+            .iter()
+            .any(|d| d.code == "E_SAMPLE_TIME" && d.location.block == Some(BlockId(sid))),
+        "{:?}",
+        err.diagnostics
+    );
+}
+
+#[test]
+fn half_integral_large_period_is_not_a_fixed_step_multiple() {
+    let mut m = fixed_delays("1", "1000000000.5", 1.0);
+    m.config.stop_time = 1000000002.0;
+    assert_rejected_rate(&m, 5);
+}
+
+#[test]
+fn tiny_positive_period_is_not_zero_fixed_steps() {
+    let m = fixed_delays("1e-10", "1", 1.0);
+    assert_rejected_rate(&m, 2);
+}
+
+#[test]
+fn half_integral_large_offset_is_not_a_fixed_step_multiple() {
+    let mut m = fixed_delays("1", "[2000000000, 1000000000.5]", 1.0);
+    m.config.stop_time = 1000000002.0;
+    assert_rejected_rate(&m, 5);
+}
+
+#[test]
+fn tiny_positive_offset_is_not_zero_fixed_steps() {
+    let m = fixed_delays("1", "[2, 1e-10]", 1.0);
+    assert_rejected_rate(&m, 5);
+}
+
+#[test]
+fn exact_decimal_rates_and_offsets_are_accepted() {
+    for (first, second, h) in [
+        ("0.3", "[0.6, 0.2]", 0.1),
+        ("1e-10", "[3e-10, 2e-10]", 1e-10),
+        ("1", "[2000000000, 1000000000]", 1.0),
+    ] {
+        let model = fixed_delays(first, second, h);
+        let ir = compile(&model).unwrap().ir;
+        assert_eq!(ir.config.fixed_step, Some(h));
+    }
+}
+
+#[test]
+fn canonical_decimal_tie_controls_rate_commensurability() {
+    // This binary value is printed with .63 by Rust and .62 by Python.
+    // The generated scheduler now uses the compiler's canonical .63.
+    let mut m = fixed_delays("0.02", "270323614415810.63", 0.02);
+    m.config.stop_time = 3e14;
+    assert_rejected_rate(&m, 5);
+    m.config.fixed_step = Some(0.01);
+    assert!(compile(&m).is_ok());
+}
+
+#[test]
+fn invalid_negative_period_and_offset_remain_rejected() {
+    for invalid in ["-2", "[1,-0.1]"] {
+        let model = fixed_delays("1", invalid, 1.0);
+        let error = compile(&model).expect_err("negative periods and offsets are invalid");
+        assert!(error
+            .diagnostics
+            .iter()
+            .any(|d| d.location.block == Some(BlockId(5))));
+    }
+}
