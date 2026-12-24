@@ -2,7 +2,7 @@
 use crate::graph::{allocate_signals, build_connectivity, flat_blocks};
 use crate::lower::lower_block_in;
 use crate::naming::{log_name_at, var_base};
-use crate::sample_time::{discrete_rates, rate_index, resolve_sample_times, StInput};
+use crate::sample_time::{discrete_rates, rate_index, resolve_sample_times, same_rate, StInput};
 use crate::sort::{df_edges, loop_message, sorted_order};
 use crate::types::*;
 use crate::width::propagate_widths;
@@ -371,17 +371,19 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             if integral(ts / h) && integral(off / h) {
                 continue;
             }
-            // every rate comes from a block, so an owner always exists
-            let Some(sid) = resolved
+            // Report a block declaring this rate, not a downstream block
+            // that merely inherited it. Every resolved discrete rate has
+            // a declared source.
+            let Some(sid) = st_inputs
                 .iter()
-                .find(|(_, st)| {
+                .find(|input| {
                     matches!(
-                        st,
-                        SampleTime::Discrete { period, offset }
-                            if (period - ts).abs() <= 1e-12 && (offset - off).abs() <= 1e-12
+                        input.declared,
+                        Some(SampleTime::Discrete { period, offset })
+                            if same_rate((period, offset), (*ts, *off))
                     )
                 })
-                .map(|(sid, _)| *sid)
+                .map(|input| input.sid)
             else {
                 continue;
             };

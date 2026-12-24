@@ -115,7 +115,7 @@ pub enum SampleTime { Constant, Continuous, Discrete { period: f64, offset: f64 
   - Discrete が2種類以上 → `E_SAMPLE_TIME`（"multirate is not supported"、#93）
 - 状態を持つ離散ブロック（UnitDelay 等）で解決結果が Continuous/Constant → `E_SAMPLE_TIME`（"Unit Delay 'X' needs a discrete sample time; set SampleTime"）。
 - 非DFのフィードバック（UnitDelay の出力が自分の入力に戻る）では、未解決のまま循環する。UnitDelay の SampleTime が "-1" のまま循環内でしか決まらない場合も `E_SAMPLE_TIME`。
-- 離散レート一覧 `DISCRETE_RATES` は Discrete の (period, offset) を period 昇順→offset 昇順で重複除去（差 1e-12 以下を同一）。
+- 離散レート一覧 `DISCRETE_RATES` は Discrete の (period, offset) を period 昇順→offset 昇順で並べ、両方の値が厳密に等しい組だけを重複除去する。
 
 ## 7. IR 型（`sim_ir`、確定）
 

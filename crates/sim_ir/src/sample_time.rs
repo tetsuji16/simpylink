@@ -18,10 +18,11 @@ pub struct StInput {
     pub drivers: Vec<BlockId>,
 }
 
-const EPS: f64 = 1e-12;
-
-fn same(a: (f64, f64), b: (f64, f64)) -> bool {
-    (a.0 - b.0).abs() <= EPS && (a.1 - b.1).abs() <= EPS
+// Valid discrete periods and offsets are finite. Preserve the identity of
+// distinct representable rates; the runtime's decimal lattice combines actual
+// coincident ticks and rejects distinct ticks that cannot be represented.
+pub(crate) fn same_rate(a: (f64, f64), b: (f64, f64)) -> bool {
+    a == b
 }
 
 fn combine(sts: &[SampleTime]) -> Result<SampleTime, String> {
@@ -34,7 +35,7 @@ fn combine(sts: &[SampleTime]) -> Result<SampleTime, String> {
     let mut disc: Vec<(f64, f64)> = vec![];
     for s in sts {
         if let SampleTime::Discrete { period, offset } = s {
-            if !disc.iter().any(|d| same(*d, (*period, *offset))) {
+            if !disc.iter().any(|d| same_rate(*d, (*period, *offset))) {
                 disc.push((*period, *offset));
             }
         }
@@ -109,7 +110,7 @@ pub fn discrete_rates(resolved: &BTreeMap<BlockId, SampleTime>) -> Vec<(f64, f64
     let mut v: Vec<(f64, f64)> = vec![];
     for st in resolved.values() {
         if let SampleTime::Discrete { period, offset } = st {
-            if !v.iter().any(|d| same(*d, (*period, *offset))) {
+            if !v.iter().any(|d| same_rate(*d, (*period, *offset))) {
                 v.push((*period, *offset));
             }
         }
@@ -122,7 +123,7 @@ pub fn discrete_rates(resolved: &BTreeMap<BlockId, SampleTime>) -> Vec<(f64, f64
 pub fn rate_index(rates: &[(f64, f64)], st: SampleTime) -> Option<usize> {
     match st {
         SampleTime::Discrete { period, offset } => {
-            rates.iter().position(|r| same(*r, (period, offset)))
+            rates.iter().position(|r| same_rate(*r, (period, offset)))
         }
         _ => None,
     }
