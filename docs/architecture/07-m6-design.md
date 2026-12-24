@@ -53,7 +53,7 @@
 1. 名前が不正なものを `invalid variable name` で報告。
 2. 各定義の `identifiers()` を求め、定義内の名前への依存グラフを作る（定義に無い名前は依存とみなさない＝評価時に unknown identifier になる）。
 3. Kahn 法（名前の辞書順で決定的）で評価順を決め、順に `parse_value_in`。
-4. 循環に入った変数はすべて `cyclic definition (a -> b -> a)`（循環の最小名から辿る）。循環に依存する変数は `depends on an invalid variable 'a'`。
+4. 循環に入った変数はすべて `cyclic definition (a -> b -> a)`（強連結成分の最小名から実在する閉路を辿る。長い閉路は途中を省略し辺数を示す。長い変数名は診断表示のみ省略する）。循環に依存する変数は `depends on an invalid variable 'a'`。
 5. 評価エラーは `VariableError{name, message: ExprError の表示}`。エラーは名前順。1つでもエラーがあれば `Err`。
 
 ### 1.4 評価を使う箇所
