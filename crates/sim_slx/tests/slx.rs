@@ -446,6 +446,57 @@ fn unchanged_import_export_keeps_every_original_part() {
 }
 
 #[test]
+fn duplicate_direct_properties_keep_effective_edit_on_reopen() {
+    let system = r#"<System><Block BlockType="Gain" Name="G" SID="1"><P Name="Position">[0, 0, 30, 30]</P><P Name="Gain">1</P><P Name="Commented">off</P><P Name="Position">[10, 10, 40, 40]</P><P Name="Gain">3</P><P Name="Commented">on</P><P Name="Unknown">keep</P></Block></System>"#;
+    let legacy =
+        format!("<ModelInformation><Model Name=\"dup\">{system}</Model></ModelInformation>");
+    for (path, source) in [
+        ("simulink/systems/system_root.xml", system),
+        ("simulink/blockdiagram.xml", legacy.as_str()),
+    ] {
+        let z = make_zip(&[
+            ("[Content_Types].xml", CT),
+            (path, source.as_bytes()),
+            ("simulink/stateflow/extra.xml", b"<Stateflow/>"),
+        ]);
+        let mut imp = read_slx_bytes(&z, "dup").unwrap();
+        assert_eq!(
+            write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap(),
+            write_package(&imp.preserved.package).unwrap()
+        );
+        let block = &mut imp.model.root.blocks[0];
+        assert_eq!(block.params["Gain"], "3");
+        assert_eq!(block.params["Commented"], "on");
+        block.params.insert("Gain".into(), "9".into());
+        block.params.remove("Commented");
+        block.position = sim_core::geom::Rect::new(50.0, 50.0, 80.0, 80.0);
+        let exported = write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap();
+        let reread = read_slx_bytes(&exported, "dup").unwrap();
+        assert_eq!(reread.model.root.blocks[0], imp.model.root.blocks[0]);
+        let xml = part_xml(&exported, path);
+        assert!(xml.contains("<P Name=\"Gain\">1</P>"), "{xml}");
+        assert!(
+            xml.contains("<P Name=\"Position\">[0, 0, 30, 30]</P>"),
+            "{xml}"
+        );
+        assert_eq!(
+            xml.matches("<P Name=\"Commented\">off</P>").count(),
+            2,
+            "{xml}"
+        );
+        assert!(xml.contains("<P Name=\"Unknown\">keep</P>"), "{xml}");
+        assert_eq!(
+            read_package(&exported)
+                .unwrap()
+                .part("simulink/stateflow/extra.xml")
+                .unwrap()
+                .data,
+            b"<Stateflow/>"
+        );
+    }
+}
+
+#[test]
 fn changed_parameter_patches_only_its_original_value() {
     let root = br#"<System><Block BlockType="Gain" Name="G" SID="1"><P Name="Position">[10, 10, 40, 40]</P><P Name="ZOrder">2</P><P Name="Gain">3</P><P Name="GraphicalSettings">keep</P></Block></System>"#;
     let z = make_zip(&[

@@ -7,13 +7,11 @@ use sim_core::model::{Block, Line, Model, System};
 use std::collections::BTreeMap;
 
 fn set_p(block: &mut XmlElement, key: &str, value: &str) {
-    for node in &mut block.children {
-        if let XmlNode::Element(p) = node {
-            if p.name == "P" && p.attr("Name").as_deref() == Some(key) {
-                p.set_text(value);
-                return;
-            }
-        }
+    // The reader collects P elements into a map, so the last occurrence
+    // owns the effective value. A shadowed earlier property is not the edit target.
+    if let Some(p) = last_property(block, key) {
+        p.set_text(value);
+        return;
     }
     let mut p = XmlElement::new("P");
     p.set_attr("Name", key);
