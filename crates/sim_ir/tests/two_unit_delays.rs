@@ -116,9 +116,7 @@ fn fixed_step_diagnostic_names_the_distinct_incompatible_rate() {
     model.config.fixed_step = Some(1e-12);
     model.config.solver = SolverKind::FixedDiscrete;
     let result = compile(&model);
-    let error = result
-        .err()
-        .expect("second rate is not a multiple of the fixed step");
+    let error = result.expect_err("second rate is not a multiple of the fixed step");
     let expected = model.root.block(BlockId(5)).unwrap().name.clone();
     assert!(error
         .diagnostics
