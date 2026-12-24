@@ -68,7 +68,7 @@
 各点は (t, is_output, hits=ヒットしたレート番号のタプル) を持つ
 ```
 ### 4.2 各主要時刻 t_i での処理順（Simulink のメジャーステップに倣う）
-1. `y = compute_outputs(t_i, x, d, t_seg=t_i)`（実行順で全出力を計算）
+1. `y = compute_outputs(t_i, x, d, t_seg=t_i, hits=hits)`（実行順で全出力を計算）
 2. `is_output` なら `t_i` と `log_values(y)` を記録
 3. `hits` が空でなければ `d = update_discrete_states(t_i, x, d, y, hits)`
 4. 次の点があり連続状態数 > 0 なら、`solve_ivp(f, (t_i, t_{i+1}), x)` で積分して `x` を更新。積分中 `d` は固定、`f(t, x) = compute_derivatives(t, x, d, t_seg=t_i)`

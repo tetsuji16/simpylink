@@ -23,7 +23,7 @@
 | Model variables | モデル変数があるときだけ。`MODEL_VARIABLES = { "名前": 値,  # 名前 = 式 }`（名前順、スカラーは float、行列は行のリスト）。情報表示のみで計算には使わない（パラメータ定数は評価済みの値で出る、#156） |
 | Block parameters | 実行順ではなく **sid 昇順** に `# <name> (SID n)` + 定数。パラメータの無いブロックは出力しない |
 | States, rates and logging | NUM_CONT_STATES, X0, NUM_DISC_STATES, D0, DISCRETE_RATES, BREAKPOINTS, LOG_CHANNELS |
-| `compute_outputs(t, x, d, t_seg)` | 実行順に `# <name> (SID n)` + 代入文。出力の無いブロック（Scope, Outport）は出力しない。最後に全信号の dict を返す（キーは実行順） |
+| `compute_outputs(t, x, d, t_seg, hits=...)` | 実行順に `# <name> (SID n)` + 代入文。出力の無いブロック（Scope, Outport）は出力しない。最後に全信号の dict を返す（キーは実行順） |
 | `compute_derivatives(t, x, d, t_seg)` | 連続状態ブロックごとに `dx[i] = ...`（sid 昇順） |
 | `update_discrete_states(t, x, d, y, hits)` | 離散ブロックごとに `if <rate> in hits:` ブロック（sid 昇順） |
 | `log_values(y)` | LOG_CHANNELS 順にリスト |
@@ -92,7 +92,7 @@ LOG_CHANNELS = [
 ]
 
 
-def compute_outputs(t, x, d, t_seg):
+def compute_outputs(t, x, d, t_seg, hits=()):
     """Compute every block output at time t in execution order."""
     # Step (SID 1)
     step_1 = STEP_1_AFTER if t_seg >= STEP_1_TIME else STEP_1_BEFORE
@@ -199,7 +199,7 @@ def simulate():
     rows = []
     points = major_time_points()
     for i, (t, is_output, hits) in enumerate(points):
-        y = compute_outputs(t, x, d, t)
+        y = compute_outputs(t, x, d, t, hits)
         if is_output:
             times.append(t)
             rows.append(log_values(y))

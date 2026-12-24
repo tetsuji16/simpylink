@@ -692,10 +692,12 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
             // The runtime samples d before integrating the interval. Only major
             // outputs may pass the input through; solver stages use that hold,
             // including a stage at the next sample hit.
-            sim_ir::SampleTime::Discrete { .. } => format!(
-                "{} if (major and t == t_seg and _sample_hit(t_seg, {vb}_PERIOD, {vb}_OFFSET)) else d[{d0}]",
-                c.u(b, 0)
-            ),
+            sim_ir::SampleTime::Discrete { .. } => {
+                let rate = b.rate_index.ok_or_else(|| {
+                    CodegenError::Internal(format!("discrete ZOH '{}' has no rate index", b.name))
+                })?;
+                format!("{} if {rate} in hits else d[{d0}]", c.u(b, 0))
+            }
             _ => c.u(b, 0),
         },
         IrBlockKind::Scope
@@ -1063,20 +1065,6 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     if ir
         .blocks
         .iter()
-        .any(|b| matches!(b.kind, IrBlockKind::ZeroOrderHold))
-    {
-        w.line("def _sample_hit(t, period, offset):");
-        w.indent();
-        w.line("\"\"\"True if t is a sample hit of the rate (period, offset).\"\"\"");
-        w.line("k = round((t - offset) / period)");
-        w.line("return k >= 0 and abs(t - (offset + k * period)) <= _time_tolerance()");
-        w.dedent();
-        w.blank();
-        w.blank();
-    }
-    if ir
-        .blocks
-        .iter()
         .any(|b| matches!(b.kind, IrBlockKind::Pulse { .. }))
     {
         w.line("def _pulse_high(t, delay, period, width):");
@@ -1119,20 +1107,36 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.blank();
     }
     // compute_outputs
-    w.line("def compute_outputs(t, x, d, t_seg):");
+    w.line(if has_discrete_zoh {
+        "def compute_outputs(t, x, d, t_seg, hits=None):"
+    } else {
+        "def compute_outputs(t, x, d, t_seg, hits=()):"
+    });
     w.indent();
     w.line("\"\"\"Compute every block output at time t in execution order.\"\"\"");
+    if has_discrete_zoh {
+        // Direct callers can omit hits; the simulation loop always supplies them.
+        w.line("if hits is None:");
+        w.indent();
+        w.line(
+            "points = major_time_points(t) if t == t_seg and START_TIME <= t <= STOP_TIME else ()",
+        );
+        w.line("hits = points[0][2] if points else ()");
+        w.dedent();
+    }
     if needs_major {
-        w.line("return _compute_outputs(t, x, d, t_seg, True)");
+        w.line("return _compute_outputs(t, x, d, t_seg, True, hits)");
         w.dedent();
         w.blank();
         w.blank();
-        w.line("def _compute_outputs(t, x, d, t_seg, major):");
+        w.line("def _compute_outputs(t, x, d, t_seg, major, hits=()):");
         w.indent();
         w.line("\"\"\"major is False in solver stages: ZOH samples, Relay modes and delay histories are held.\"\"\"");
     }
     if has_memory {
-        w.line("if major and t <= START_TIME + _time_tolerance():");
+        // The scheduler emits START_TIME exactly once. Initialization is an
+        // identity check, not a neighborhood around the start of the run.
+        w.line("if major and t == START_TIME:");
         w.line("    _reset_block_memory()");
     }
     let mut assigned = vec![];

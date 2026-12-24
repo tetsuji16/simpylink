@@ -55,7 +55,7 @@ LOG_CHANNELS = [
 ]
 
 
-def compute_outputs(t, x, d, t_seg):
+def compute_outputs(t, x, d, t_seg, hits=()):
     """Compute every block output at time t in execution order."""
     # Constant (SID 1)
     constant_1 = CONSTANT_1_VALUE
@@ -160,7 +160,7 @@ def fixed_step(fun, t, h, x, method):
     return out
 
 
-def major_time_points():
+def major_time_points(at_time=None):
     """Return a sorted list of (t, is_output, hit_rate_indices)."""
     # Treat configured decimal grid values as exact until each tick is emitted.
     # This aligns 3 * 0.1 with 2 * 0.15 without flattening nearby valid ticks.
@@ -175,22 +175,37 @@ def major_time_points():
     ticks = {v: r.numerator * (scale // r.denominator) for v, r in fractions.items()}
     start, stop = ticks[START_TIME], ticks[STOP_TIME]
 
+    # A direct compute_outputs caller can ask for a single emitted float.
+    # Locate its neighbors using the actual binary value, not its decimal string:
+    # a decimal tick may round to that float without equaling it as a rational.
+    query_ratio = at_time.as_integer_ratio() if at_time is not None else None
+
     def grid(origin, step):
         # Jump to the first in-range tick; never iterate up to a late start.
         first = max(0, -((origin - start) // step))
         last = (stop - origin) // step
+        if query_ratio is not None:
+            num, den = query_ratio
+            center = (num * scale - origin * den) // (step * den)
+            center = max(first, min(last, center))
+            # Check both sides, including a second tick when two collapse to
+            # the same float at a clipped endpoint or a rounding midpoint.
+            first, last = max(first, center - 1), min(last, center + 2)
         previous = None
         for k in range(first, last + 1):
             tick = origin + k * step
             value = tick / scale
+            if at_time is not None and value != at_time:
+                continue
             if value == previous:
                 raise SimulationError("distinct major times are not representable as floats")
             previous = value
             yield tick
 
     events = [(t, "output", None) for t in grid(start, ticks[OUTPUT_STEP])]
-    events.append((stop, "output", None))
-    events.extend((ticks[t], "break", None) for t in BREAKPOINTS if start <= ticks[t] <= stop)
+    if at_time is None or at_time == STOP_TIME:
+        events.append((stop, "output", None))
+    events.extend((ticks[t], "break", None) for t in BREAKPOINTS if start <= ticks[t] <= stop and (at_time is None or at_time == t))
     for index, (period, offset) in enumerate(DISCRETE_RATES):
         events.extend((t, "hit", index) for t in grid(ticks[offset], ticks[period]))
     if FIXED_STEP is not None:
@@ -281,7 +296,7 @@ def simulate():
     rows = []
     points = major_time_points()
     for i, (t, is_output, hits) in enumerate(points):
-        y = compute_outputs(t, x, d, t)
+        y = compute_outputs(t, x, d, t, hits)
         if is_output:
             times.append(t)
             rows.append(log_values(y))
