@@ -125,6 +125,8 @@ pub enum StripAction {
     ScopeAutoscale,
     /// Scope window: show/hide the legend.
     ScopeLegend,
+    /// Scope window: toggle vertical waveform cursors.
+    ScopeCursors,
 }
 
 /// Read-only information the toolstrip needs to enable/label buttons.

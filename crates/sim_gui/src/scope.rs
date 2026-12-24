@@ -9,7 +9,9 @@ use crate::toolstrip::{btn, strip_frame, todo_btn, Builder, StripAction};
 use crate::ui_icons::UiIcon;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use sim_core::ids::BlockId;
-use sim_runner::SimResults;
+use sim_runner::{Channel, SimResults};
+mod cursors;
+use cursors::{metrics, point, Cursors};
 
 /// One plotted series.
 #[derive(Debug, Clone, PartialEq)]
@@ -299,6 +301,7 @@ pub struct ScopeView {
     press: Option<Pos2>,
     autoscale: bool,
     decimation: DecimationCache,
+    cursors: Cursors,
 }
 
 /// New bounds (x0, x1, y0, y1) after a zoom gesture from `a` to `b` in plot
@@ -438,7 +441,11 @@ fn scope_toolstrip(ui: &mut egui::Ui, view: &mut ScopeView, info: &ScopeInfo) ->
         });
     } else {
         b.section("MEASUREMENTS", |b| {
-            b.big(todo_btn("sc-cur", UiIcon::Cursors, "Data\nCursors"));
+            b.big(btn(
+                "sc-cur", UiIcon::Cursors, "Data\nCursors", true,
+                "Toggle waveform cursors; click or drag the nearest cursor to a recorded sample",
+                StripAction::ScopeCursors
+            ).checked(view.cursors.enabled));
             b.big(todo_btn(
                 "sc-stat",
                 UiIcon::Statistics,
@@ -454,12 +461,33 @@ fn scope_toolstrip(ui: &mut egui::Ui, view: &mut ScopeView, info: &ScopeInfo) ->
             StripAction::ScopeSettings => out.push(ScopeAction::Parameters),
             StripAction::Run => out.push(ScopeAction::Run),
             StripAction::Stop => out.push(ScopeAction::Stop),
-            StripAction::ScopeZoomIn => view.mode = ScopeMode::ZoomIn,
-            StripAction::ScopeZoomX => view.mode = ScopeMode::ZoomX,
-            StripAction::ScopeZoomY => view.mode = ScopeMode::ZoomY,
-            StripAction::ScopePan => view.mode = ScopeMode::Pan,
+            StripAction::ScopeZoomIn => {
+                view.mode = ScopeMode::ZoomIn;
+                view.cursors.enabled = false;
+                view.cursors.dragging = None;
+            }
+            StripAction::ScopeZoomX => {
+                view.mode = ScopeMode::ZoomX;
+                view.cursors.enabled = false;
+                view.cursors.dragging = None;
+            }
+            StripAction::ScopeZoomY => {
+                view.mode = ScopeMode::ZoomY;
+                view.cursors.enabled = false;
+                view.cursors.dragging = None;
+            }
+            StripAction::ScopePan => {
+                view.mode = ScopeMode::Pan;
+                view.cursors.enabled = false;
+                view.cursors.dragging = None;
+            }
             StripAction::ScopeAutoscale => view.autoscale = true,
             StripAction::ScopeLegend => view.legend = !view.legend,
+            StripAction::ScopeCursors => {
+                view.cursors.enabled = !view.cursors.enabled;
+                view.cursors.dragging = None;
+                view.press = None;
+            }
             _ => {}
         }
     }
@@ -541,6 +569,145 @@ fn paint_legend(painter: &egui::Painter, frame: Rect, series: &[ScopeSeries]) {
     }
 }
 
+/// Borrow the original logged channels in exactly the same stable port/element
+/// order as the plot. The plot's decimated/NaN-filtered copies are never used
+/// for measurements.
+fn cursor_channels(raw: Option<&SimResults>, sid: BlockId) -> (&[f64], Vec<&Channel>) {
+    let Some(raw) = raw else {
+        return (&[], vec![]);
+    };
+    let mut channels: Vec<_> = raw
+        .channels
+        .iter()
+        .filter(|c| c.block_sid == sid.0)
+        .collect();
+    channels.sort_by_key(|c| (c.port, c.element));
+    (&raw.time, channels)
+}
+
+fn number(v: Option<f64>) -> String {
+    match v {
+        None => "—".into(),
+        Some(v) if v != 0.0 && (v.abs() < 0.0001 || v.abs() >= 1e7) => format!("{v:e}"),
+        Some(v) => v.to_string(),
+    }
+}
+
+fn cursor_panel(ui: &mut egui::Ui, view: &mut Cursors, time: &[f64], channels: &[&Channel]) {
+    if !view.usable(channels.len()) {
+        ui.label("No valid recorded time axis or channels for cursor measurements.");
+        return;
+    }
+    let mut selected = view.channel;
+    ui.horizontal(|ui| {
+        ui.label("Channel");
+        egui::ComboBox::from_id_salt("scope_cursor_channel")
+            .selected_text(&channels[selected].name)
+            .show_ui(ui, |ui| {
+                for (i, channel) in channels.iter().enumerate() {
+                    ui.selectable_value(&mut selected, i, format!("{}: {}", i + 1, channel.name));
+                }
+            });
+    });
+    view.select_channel(selected, time.len());
+    ui.horizontal(|ui| {
+        ui.label("Move cursor");
+        ui.selectable_value(&mut view.active, 0, "1");
+        ui.selectable_value(&mut view.active, 1, "2");
+        if ui.button("◀").clicked() {
+            view.step(time.len(), false);
+        }
+        if ui.button("▶").clicked() {
+            view.step(time.len(), true);
+        }
+    });
+    let values = &channels[view.channel].values;
+    let (Some(a), Some(b)) = (
+        point(time, values, view.samples[0]),
+        point(time, values, view.samples[1]),
+    ) else {
+        return;
+    };
+    ui.horizontal_wrapped(|ui| {
+        ui.label(format!(
+            "1: t={} s, y={}",
+            number(Some(a.time)),
+            number(a.value)
+        ));
+        ui.label(format!(
+            "2: t={} s, y={}",
+            number(Some(b.time)),
+            number(b.value)
+        ));
+    });
+    let m = metrics(a, b);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(format!("ΔT={} s", number(m.dt)));
+        ui.label(format!("ΔY={}", number(m.dy)));
+        ui.label(format!("1/ΔT={} Hz", number(m.rate)));
+        ui.label(format!("ΔY/ΔT={}", number(m.slope)));
+    });
+}
+
+fn draw_cursors(
+    painter: &egui::Painter,
+    frame: Rect,
+    transform: &egui_plot::PlotTransform,
+    view: &Cursors,
+    time: &[f64],
+    channels: &[&Channel],
+) {
+    let values = &channels[view.channel].values;
+    for (i, index) in view.samples.iter().enumerate() {
+        let Some(p) = point(time, values, *index) else {
+            continue;
+        };
+        let pos = transform
+            .position_from_point(&egui_plot::PlotPoint::new(p.time, p.value.unwrap_or(0.0)));
+        if !pos.x.is_finite() || pos.x < frame.left() || pos.x > frame.right() {
+            continue;
+        }
+        let color = if i == view.active {
+            Color32::WHITE
+        } else {
+            AXES_FG
+        };
+        let stroke = Stroke::new(1.5, color);
+        if i == 0 {
+            painter.line_segment(
+                [
+                    Pos2::new(pos.x, frame.top()),
+                    Pos2::new(pos.x, frame.bottom()),
+                ],
+                stroke,
+            );
+        } else {
+            let mut y = frame.top();
+            while y < frame.bottom() {
+                painter.line_segment(
+                    [
+                        Pos2::new(pos.x, y),
+                        Pos2::new(pos.x, (y + 5.0).min(frame.bottom())),
+                    ],
+                    stroke,
+                );
+                y += 9.0;
+            }
+        }
+        if p.value.is_some() && pos.y.is_finite() && frame.contains(pos) {
+            painter.circle_filled(pos, 4.0, color);
+        }
+        painter.text(
+            Pos2::new(pos.x + 3.0, frame.top() + 3.0 + i as f32 * 14.0),
+            Align2::LEFT_TOP,
+            (i + 1).to_string(),
+            FontId::proportional(12.0),
+            color,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn axes(
     ui: &mut egui::Ui,
     sid: BlockId,
@@ -548,7 +715,9 @@ fn axes(
     view: &mut ScopeView,
     reset: bool,
     data_generation: u64,
-) {
+    time: &[f64],
+    channels: &[&Channel],
+) -> Rect {
     // Dark plot style for this scope only.
     let v = ui.visuals_mut();
     v.extreme_bg_color = AXES_BG;
@@ -561,7 +730,8 @@ fn axes(
         view.autoscale = false;
         view.pending = autoscale_bounds(series).map(|(x0, x1, y0, y1)| [x0, x1, y0, y1]);
     }
-    let pan = view.mode == ScopeMode::Pan;
+    let cursor_mode = view.cursors.enabled && view.cursors.usable(channels.len());
+    let pan = !cursor_mode && view.mode == ScopeMode::Pan;
     let pending = view.pending.take();
     let decimation = &mut view.decimation;
     let resp = egui_plot::Plot::new(("scope_plot", sid.0))
@@ -599,7 +769,68 @@ fn axes(
     let painter = ui.painter_at(frame);
     let r = &resp.response;
     let (origin, latest) = ui.input(|i| (i.pointer.press_origin(), i.pointer.latest_pos()));
-    if !pan {
+    if cursor_mode {
+        let previous = (view.cursors.samples, view.cursors.active);
+        if r.clicked_by(egui::PointerButton::Primary) {
+            if let Some(p) = latest {
+                let x = resp.transform.value_from_position(p).x;
+                if x.is_finite() {
+                    view.cursors.place(time, x, view.cursors.pick(time, x));
+                    r.request_focus();
+                }
+            }
+        } else if r.drag_started_by(egui::PointerButton::Primary) {
+            if let Some(p) = origin.or(latest) {
+                let x = resp.transform.value_from_position(p).x;
+                if x.is_finite() {
+                    let cursor = view.cursors.pick(time, x);
+                    view.cursors.dragging = Some(cursor);
+                    view.cursors.place(time, x, cursor);
+                    r.request_focus();
+                }
+            }
+        }
+        if r.dragged_by(egui::PointerButton::Primary)
+            || r.drag_stopped_by(egui::PointerButton::Primary)
+        {
+            if let (Some(cursor), Some(p)) = (view.cursors.dragging, latest) {
+                let x = resp.transform.value_from_position(p).x;
+                view.cursors.place(time, x, cursor);
+            }
+        }
+        if r.drag_stopped_by(egui::PointerButton::Primary)
+            || !ui.input(|i| i.pointer.primary_down())
+        {
+            view.cursors.dragging = None;
+        }
+        if r.has_focus() {
+            let (left, right) = ui.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowLeft),
+                    i.key_pressed(egui::Key::ArrowRight),
+                )
+            });
+            if left {
+                view.cursors.step(time.len(), false);
+            }
+            if right {
+                view.cursors.step(time.len(), true);
+            }
+        }
+        if (view.cursors.samples, view.cursors.active) != previous {
+            // The measurements panel was painted before the plot. Ensure its
+            // readout follows this gesture even when no further input arrives.
+            ui.ctx().request_repaint();
+        }
+        draw_cursors(
+            &painter,
+            frame,
+            &resp.transform,
+            &view.cursors,
+            time,
+            channels,
+        );
+    } else if !pan {
         if r.drag_started() {
             view.press = origin.or(latest);
         }
@@ -649,6 +880,7 @@ fn axes(
     if view.legend {
         paint_legend(&painter, frame, series);
     }
+    frame
 }
 
 /// Shows the Scope window of block `sid` (a separate native window when the
@@ -659,11 +891,15 @@ pub fn show_scope_window(
     sid: BlockId,
     title: &str,
     series: &[ScopeSeries],
+    raw: Option<&SimResults>,
     open: &mut bool,
     reset_view: bool,
     view: &mut ScopeView,
     info: &ScopeInfo,
 ) -> Vec<ScopeAction> {
+    let (time, channels) = cursor_channels(raw, sid);
+    view.cursors
+        .update(info.data_generation, time, channels.len());
     let vid = egui::ViewportId::from_hash_of(("scope", sid.0));
     let builder = egui::ViewportBuilder::default()
         .with_title(title)
@@ -687,6 +923,13 @@ pub fn show_scope_window(
             .exact_size(22.0)
             .resizable(false)
             .show(ui, |ui| status_bar(ui, info));
+        if view.cursors.enabled {
+            egui::Panel::bottom(egui::Id::new(("scope_cursors", sid.0)))
+                .resizable(false)
+                .show(ui, |ui| {
+                    cursor_panel(ui, &mut view.cursors, time, &channels)
+                });
+        }
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -717,7 +960,16 @@ pub fn show_scope_window(
                         AXES_FG,
                     );
                 } else {
-                    axes(ui, sid, series, view, reset_view, info.data_generation);
+                    axes(
+                        ui,
+                        sid,
+                        series,
+                        view,
+                        reset_view,
+                        info.data_generation,
+                        time,
+                        &channels,
+                    );
                 }
             });
         actions
@@ -727,6 +979,279 @@ pub fn show_scope_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measurement_data_cursors_button_accepts_clicks() {
+        let ctx = egui::Context::default();
+        let mut view = ScopeView {
+            tab: 1,
+            ..Default::default()
+        };
+        let mut clickable = false;
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let id = ui.id().with("sc-cur");
+                    let _ = scope_toolstrip(
+                        ui,
+                        &mut view,
+                        &ScopeInfo {
+                            sim_time: Some(2.0),
+                            ..Default::default()
+                        },
+                    );
+                    clickable = ui
+                        .ctx()
+                        .read_response(id)
+                        .expect("Data Cursors rendered")
+                        .sense
+                        .senses_click();
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(
+            clickable,
+            "Measurements > Data Cursors is present but cannot be clicked"
+        );
+    }
+
+    fn pointer(pos: Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    fn frame_input(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            events,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn actual_measurements_button_toggles_cursor_mode_twice() {
+        let ctx = egui::Context::default();
+        let mut view = ScopeView {
+            tab: 1,
+            ..Default::default()
+        };
+        let draw = |view: &mut ScopeView, events: Vec<egui::Event>| {
+            let mut rect = Rect::NOTHING;
+            let mut output = ctx.run_ui(frame_input(events), |ui| {
+                let id = ui.id().with("sc-cur");
+                scope_toolstrip(
+                    ui,
+                    view,
+                    &ScopeInfo {
+                        sim_time: Some(2.0),
+                        ..Default::default()
+                    },
+                );
+                rect = ui.ctx().read_response(id).unwrap().rect;
+            });
+            output.textures_delta.clear();
+            rect
+        };
+        let pos = draw(&mut view, vec![]).center();
+        assert!(!view.cursors.enabled);
+        for expected in [true, false] {
+            draw(
+                &mut view,
+                vec![egui::Event::PointerMoved(pos), pointer(pos, true)],
+            );
+            draw(&mut view, vec![pointer(pos, false)]);
+            assert_eq!(view.cursors.enabled, expected);
+        }
+    }
+
+    #[test]
+    fn actual_plot_pointer_and_arrow_move_cursor_on_logged_samples() {
+        let ctx = egui::Context::default();
+        let mut view = ScopeView::default();
+        let raw = SimResults {
+            model: "m".into(),
+            time: vec![0.0, 0.5, 1.0, 1.5, 2.0],
+            channels: vec![Channel {
+                name: "Scope/1".into(),
+                block_sid: 1,
+                port: 1,
+                element: None,
+                values: vec![0.0, 0.0, 6.0, 6.0, 6.0],
+            }],
+        };
+        let series = scope_series(&raw, BlockId(1));
+        let (time, channels) = cursor_channels(Some(&raw), BlockId(1));
+        view.cursors.update(1, time, channels.len());
+        view.cursors.enabled = true;
+        let draw = |view: &mut ScopeView, reset, events: Vec<egui::Event>| {
+            let mut frame = Rect::NOTHING;
+            let mut output = ctx.run_ui(frame_input(events), |ui| {
+                frame = axes(ui, BlockId(1), &series, view, reset, 1, time, &channels);
+            });
+            output.textures_delta.clear();
+            frame
+        };
+        draw(&mut view, true, vec![]);
+        let frame = draw(&mut view, false, vec![]);
+        assert_eq!(view.cursors.samples, [1, 3]);
+        let start = Pos2::new(frame.left() + frame.width() * 0.25, frame.center().y);
+        let end = Pos2::new(frame.left() + frame.width() * 0.49, frame.center().y);
+        draw(
+            &mut view,
+            false,
+            vec![egui::Event::PointerMoved(start), pointer(start, true)],
+        );
+        draw(&mut view, false, vec![egui::Event::PointerMoved(end)]);
+        draw(&mut view, false, vec![pointer(end, false)]);
+        assert_eq!(view.cursors.samples, [2, 3]);
+        assert_eq!(view.cursors.active, 0);
+        assert_eq!(
+            point(time, &channels[0].values, view.cursors.samples[0])
+                .unwrap()
+                .value,
+            Some(6.0)
+        );
+        draw(
+            &mut view,
+            false,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowLeft,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(view.cursors.samples, [1, 3]);
+    }
+
+    #[test]
+    fn measurement_reads_undecimated_samples_and_preserves_missing_time_rows() {
+        let n = 10_000;
+        let raw = SimResults {
+            model: "m".into(),
+            time: (0..n).map(|i| i as f64).collect(),
+            channels: vec![
+                Channel {
+                    name: "Scope/2".into(),
+                    block_sid: 1,
+                    port: 2,
+                    element: None,
+                    values: vec![123.0; n],
+                },
+                Channel {
+                    name: "Scope/1".into(),
+                    block_sid: 1,
+                    port: 1,
+                    element: None,
+                    values: (0..n)
+                        .map(|i| if i == 4321 { f64::NAN } else { i as f64 })
+                        .collect(),
+                },
+            ],
+        };
+        let series = scope_series(&raw, BlockId(1));
+        assert_eq!(series[0].label, "Scope/1");
+        let reduced = decimate_min_max(&series[0].points, 1);
+        assert_eq!(reduced.len(), 2);
+        assert!(!reduced.iter().any(|p| p[0] == 4320.0));
+        let (time, channels) = cursor_channels(Some(&raw), BlockId(1));
+        assert_eq!(channels[0].name, "Scope/1");
+        let mut c = Cursors::default();
+        c.update(1, time, channels.len());
+        c.place(time, 4320.0, 0);
+        assert_eq!(
+            point(time, &channels[0].values, c.samples[0])
+                .unwrap()
+                .value,
+            Some(4320.0)
+        );
+        c.place(time, 4321.0, 0);
+        let p = point(time, &channels[0].values, c.samples[0]).unwrap();
+        assert_eq!(p.time, 4321.0);
+        assert_eq!(p.value, None);
+        c.select_channel(1, time.len());
+        c.place(time, 4321.0, 0);
+        assert_eq!(
+            point(time, &channels[1].values, c.samples[0])
+                .unwrap()
+                .value,
+            Some(123.0)
+        );
+    }
+
+    fn text_position(shape: &egui::Shape, needle: &str) -> Option<Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == needle => {
+                Some(t.pos + t.galley.size() * 0.5)
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_position(s, needle)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn actual_channel_menu_resets_measurement_and_new_run() {
+        let ctx = egui::Context::default();
+        let time = [0.0, 0.5, 1.0, 1.5, 2.0];
+        let a = Channel {
+            name: "Scope/1".into(),
+            block_sid: 1,
+            port: 1,
+            element: None,
+            values: vec![0.0, 0.0, 6.0, 6.0, 6.0],
+        };
+        let b = Channel {
+            name: "Scope/2".into(),
+            block_sid: 1,
+            port: 2,
+            element: None,
+            values: vec![1.0, 2.0, 3.0, 4.0, 5.0],
+        };
+        let mut c = Cursors::default();
+        c.update(1, &time, 2);
+        c.place(&time, 2.0, 0);
+        let draw = |c: &mut Cursors, events: Vec<egui::Event>, needle: &str| {
+            let mut output = ctx.run_ui(frame_input(events), |ui| {
+                cursor_panel(ui, c, &time, &[&a, &b])
+            });
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| text_position(&s.shape, needle));
+            output.textures_delta.clear();
+            pos
+        };
+        let combo = draw(&mut c, vec![], "Scope/1").expect("channel selector");
+        draw(
+            &mut c,
+            vec![egui::Event::PointerMoved(combo), pointer(combo, true)],
+            "",
+        );
+        draw(&mut c, vec![pointer(combo, false)], "");
+        let item = draw(&mut c, vec![], "2: Scope/2").expect("second channel menu item");
+        draw(
+            &mut c,
+            vec![egui::Event::PointerMoved(item), pointer(item, true)],
+            "",
+        );
+        draw(&mut c, vec![pointer(item, false)], "");
+        assert_eq!(c.channel, 1);
+        assert_eq!(c.samples, [1, 3]);
+        assert!(draw(&mut c, vec![], "1: t=0.5 s, y=2").is_some());
+        c.update(2, &time, 2);
+        assert_eq!(c.channel, 0);
+        assert!(draw(&mut c, vec![], "1: t=0.5 s, y=0").is_some());
+    }
 
     #[test]
     fn first_signal_is_yellow_and_colours_cycle() {

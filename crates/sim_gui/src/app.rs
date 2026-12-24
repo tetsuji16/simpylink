@@ -260,7 +260,8 @@ impl SimpylinkApp {
             | StripAction::ScopeZoomY
             | StripAction::ScopePan
             | StripAction::ScopeAutoscale
-            | StripAction::ScopeLegend => {}
+            | StripAction::ScopeLegend
+            | StripAction::ScopeCursors => {}
             StripAction::Quit => {
                 if self.state.request(PendingAction::Quit) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -773,11 +774,11 @@ impl eframe::App for SimpylinkApp {
         for sid in scopes {
             let name = find_name(&self.state.doc.model.root, sid)
                 .unwrap_or_else(|| format!("Scope {sid}"));
-            let series = self.state.scope_series_cached(sid);
+            let (series, raw) = self.state.scope_data_cached(sid);
             let mut open = true;
             let view = self.scope_views.entry(sid).or_default();
             let actions =
-                show_scope_window(&ctx, sid, &name, series, &mut open, reset, view, &info);
+                show_scope_window(&ctx, sid, &name, series, raw, &mut open, reset, view, &info);
             for a in actions {
                 match a {
                     ScopeAction::Parameters => self.state.open_parameters(sid),
