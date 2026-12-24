@@ -29,6 +29,65 @@ fn set_p(block: &mut XmlElement, key: &str, value: &str) {
     block.children.insert(at, XmlNode::Element(p));
 }
 
+fn last_property<'a>(parent: &'a mut XmlElement, key: &str) -> Option<&'a mut XmlElement> {
+    parent
+        .children
+        .iter_mut()
+        .rev()
+        .find_map(|node| match node {
+            XmlNode::Element(p) if p.name == "P" && p.attr("Name").as_deref() == Some(key) => {
+                Some(p)
+            }
+            _ => None,
+        })
+}
+
+/// The reader takes the last InstanceData override before falling back to direct
+/// properties. Update that same value; writing a shadowed property loses edits.
+fn set_block_param(xml: &mut XmlElement, model: &Block, key: &str, value: &str) {
+    let masked = match model.block_type.as_str() {
+        "PIDController" => matches!(
+            key,
+            "P" | "I" | "D" | "N" | "Controller" | "Form" | "TimeDomain"
+        ),
+        "Ramp" => matches!(key, "slope" | "start" | "InitialOutput"),
+        _ => false,
+    };
+    if !masked
+        || !matches!(
+            xml.attr("BlockType").as_deref(),
+            Some("Reference" | "SubSystem")
+        )
+    {
+        set_p(xml, key, value);
+        return;
+    }
+    let instance_param = xml.children.iter_mut().rev().find_map(|node| match node {
+        XmlNode::Element(e) if e.name == "InstanceData" => last_property(e, key),
+        _ => None,
+    });
+    if let Some(p) = instance_param {
+        p.set_text(value);
+        return;
+    }
+    // Older files can store the effective value directly on the block.
+    if let Some(p) = last_property(xml, key) {
+        p.set_text(value);
+        return;
+    }
+    // Newly introduced overrides belong in InstanceData, not in the link metadata.
+    if let Some(instance) = xml.children.iter_mut().rev().find_map(|node| match node {
+        XmlNode::Element(e) if e.name == "InstanceData" => Some(e),
+        _ => None,
+    }) {
+        instance.push(p_el(key, value));
+    } else {
+        let mut instance = XmlElement::new("InstanceData");
+        instance.push(p_el(key, value));
+        xml.push(instance);
+    }
+}
+
 fn block_map(s: &System) -> BTreeMap<u32, &Block> {
     s.blocks.iter().map(|b| (b.sid.0, b)).collect()
 }
@@ -244,7 +303,7 @@ fn patch_system(
                 continue;
             }
             if old.params.get(key) != Some(value) {
-                set_p(block, key, value);
+                set_block_param(block, new, key, value);
             }
         }
         // Un-commenting removes the parameter; Simulink's default is "off" (#179).
