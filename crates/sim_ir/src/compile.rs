@@ -466,6 +466,8 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     // breakpoints
     let cfg = &model.config;
     let mut bps: Vec<f64> = vec![];
+    let mut pulse_bps = Vec::new();
+    let mut pulse_schedules = BTreeMap::new();
     for sid in &nodes {
         let Some((l, _)) = lowered.get(sid) else {
             diags.push(internal(format!("block {sid:?} was not lowered")));
@@ -482,49 +484,60 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             // Rising and falling edges of each period (#171).
             IrBlockKind::Pulse {
                 period,
-                width_frac,
+                width_percent,
                 delay,
                 ..
             } => {
-                let mut edges = 0usize;
-                // Start at the period that contains the start time.
-                let mut k = if delay < cfg.start_time {
-                    ((cfg.start_time - delay) / period).floor() as u64
-                } else {
-                    0
-                };
-                loop {
-                    let rise = delay + k as f64 * period;
-                    if rise > cfg.stop_time {
-                        break;
+                match crate::pulse::breakpoints(
+                    cfg.start_time,
+                    cfg.stop_time,
+                    delay,
+                    period,
+                    width_percent,
+                    MAX_PULSE_EDGES,
+                ) {
+                    Ok(crate::pulse::PulseBreakpoints {
+                        initial_high,
+                        times,
+                    }) => {
+                        pulse_schedules.insert(
+                            *sid,
+                            IrPulseSchedule {
+                                initial_high,
+                                transitions: times.iter().map(|(time, _)| *time).collect(),
+                            },
+                        );
+                        pulse_bps.extend(times);
                     }
-                    for time in [rise, rise + period * width_frac] {
-                        if time > cfg.start_time && time <= cfg.stop_time {
-                            edges += 1;
-                            add(time);
-                        }
-                    }
-                    if edges > MAX_PULSE_EDGES {
+                    Err(message) => {
                         let loc = lowered
                             .get(sid)
                             .map(|(_, fb)| Location::block(&fb.path, *sid))
                             .unwrap_or_default();
-                        diags.push(Diagnostic::error(
-                            E_UNSUPPORTED_FEATURE,
-                            "too many pulse edges; increase the period or shorten the simulation",
-                            loc,
-                        ));
+                        diags.push(Diagnostic::error(E_UNSUPPORTED_FEATURE, message, loc));
                         return fail(diags);
                     }
-                    k += 1;
                 }
             }
             _ => {}
         }
     }
-    bps.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    // Times closer than 1e-12 to the previous kept one are the same breakpoint.
-    bps.dedup_by(|later, kept| (*later - *kept).abs() <= 1e-12);
+    // Preserve exact pulse identities for the scheduler. A rounded float
+    // alone cannot distinguish a pulse edge from a nearby output/rate tick.
+    let precise_breakpoints = if pulse_bps.is_empty() {
+        bps.sort_by(|a, b| a.total_cmp(b));
+        bps.dedup_by(|later, kept| (*later - *kept).abs() <= 1e-12);
+        Vec::new()
+    } else {
+        let mut precise: Vec<String> = bps.iter().map(f64::to_string).collect();
+        for (time, decimal) in pulse_bps {
+            bps.push(time);
+            precise.push(decimal);
+        }
+        bps.sort_by(|a, b| a.total_cmp(b));
+        bps.dedup();
+        precise
+    };
     // logs
     let by_sid: BTreeMap<BlockId, &IrBlock> = blocks.iter().map(|b| (b.sid, b)).collect();
     // Block names are only unique inside one system, so a channel inside a subsystem
@@ -653,6 +666,8 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         num_disc_states: dof,
         discrete_rates: rates,
         breakpoints: bps,
+        precise_breakpoints,
+        pulse_schedules,
         logs,
         zero_crossings,
         variables: model

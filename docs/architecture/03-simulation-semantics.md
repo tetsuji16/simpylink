@@ -76,6 +76,8 @@
 ### 4.3 区間左端評価規則（t_seg）
 区分定数の時間関数（Step）は **`t_seg` で評価** する。主要時刻では `t_seg = t`、積分区間 (t_i, t_{i+1}) 内では `t_seg = t_i`。ブレークポイントが主要時刻に含まれるため、Step の値は各積分区間内で一定となり、ソルバーが不連続をまたがない。SineWave / Clock は **t で評価**（滑らかな関数）。
 
+時間ベースの Pulse も `t_seg` で右連続に評価する。位相・周期・幅（百分率）の評価済み有限値の最短往復10進表現から立上り・立下り時刻を整数演算で求め、シミュレーション区間に含まれる時刻だけを浮動小数点に変換する。異なる境界が同じ float に丸められる場合は診断を返す。スケジューラには正確な10進時刻を渡し、出力・固定ステップ・離散レートとの同一性も丸め前に比較する。正確な開始時刻での初期状態と区間内の切替時刻をコンパイル時に確定し、実行側はそれらだけを用いてオン・オフを判定する。区間外の切替時刻は区間端へ丸め込まれても実行しない。
+
 ### 4.4 ソルバー対応（近似マッピング、Simulink と同一アルゴリズムではない）
 | SolverKind | SciPy method | 注記 |
 |---|---|---|
@@ -133,6 +135,8 @@ pub struct SimIr {
     pub num_disc_states: usize,
     pub discrete_rates: Vec<(f64, f64)>,
     pub breakpoints: Vec<f64>,
+    pub precise_breakpoints: Vec<String>, // Pulse のエッジ同一性を保つ正確な10進時刻
+    pub pulse_schedules: BTreeMap<BlockId, IrPulseSchedule>, // 初期状態と区間内の切替時刻
     pub logs: Vec<IrLog>,
 }
 #[derive(Debug, Clone, PartialEq)]

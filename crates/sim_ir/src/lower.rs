@@ -698,13 +698,13 @@ pub fn lower_block_in(
                 ));
             }
             let period = l.scalar("Period")?;
-            let width_frac = l.scalar("PulseWidth")? / 100.0;
+            let width_percent = l.scalar("PulseWidth")?;
             let amplitude = l.scalar("Amplitude")?;
             let delay = l.scalar("PhaseDelay")?;
             if !(period.is_finite() && period > 0.0) {
                 return Err(l.domain("period must be a positive finite number"));
             }
-            if !(width_frac > 0.0 && width_frac < 1.0) {
+            if !(width_percent > 0.0 && width_percent < 100.0) {
                 return Err(l.domain("pulse width must be between 0 and 100 percent (exclusive)"));
             }
             if !(amplitude.is_finite() && delay.is_finite()) {
@@ -714,7 +714,7 @@ pub fn lower_block_in(
                 IrBlockKind::Pulse {
                     amplitude,
                     period,
-                    width_frac,
+                    width_percent,
                     delay,
                 },
                 cont,
