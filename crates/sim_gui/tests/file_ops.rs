@@ -197,3 +197,173 @@ fn confirm_message_matches_the_pending_action() {
     }
     assert!(!st.modal_open());
 }
+
+fn open_document_drafts(st: &mut AppState) {
+    use sim_gui::dialogs::model_settings::SettingsDialogState;
+    st.doc.model.variables.insert("K".into(), "3".into());
+    st.open_variables_dialog();
+    st.variables_dialog.as_mut().unwrap().rows[0].expr = "99".into();
+    st.settings_dialog = Some(SettingsDialogState::open(&st.doc.model.config));
+    st.settings_dialog.as_mut().unwrap().stop = "23".into();
+    st.handle_action(CanvasAction::QuickInsert {
+        at: sim_core::geom::Point::new(70.0, 40.0),
+    });
+}
+
+#[test]
+fn document_switch_does_not_apply_old_dialog_to_new_model() {
+    use sim_gui::dialogs::DialogButton;
+    let dir = tempfile::tempdir().unwrap();
+    let other = dir.path().join("other.json");
+    let mut model = sim_core::model::Model::new("other");
+    model.variables.insert("X".into(), "7".into());
+    model.config.stop_time = 12.0;
+    sim_core::json::save_to_path(&model, &other).unwrap();
+    for action in [PendingAction::New, PendingAction::Open(other.clone())] {
+        let mut st = opened();
+        open_document_drafts(&mut st);
+        assert!(st.request(action));
+        let expected = st.doc.model.clone();
+        // A late Apply must be a no-op in the replacement document.
+        st.variables_dialog_press(DialogButton::Apply);
+        st.settings_dialog_press(DialogButton::Apply);
+        assert_eq!(st.doc.model, expected);
+        assert!(!st.doc.history.is_dirty());
+        assert!(st.variables_dialog.is_none());
+        assert!(st.settings_dialog.is_none());
+        assert!(st.quick_insert.is_none());
+    }
+}
+
+#[test]
+fn failed_open_and_cancelled_document_switch_keep_original_drafts() {
+    use sim_gui::dialogs::DialogButton;
+    let mut st = opened();
+    open_document_drafts(&mut st);
+    let original = st.doc.model.clone();
+    let dir = tempfile::tempdir().unwrap();
+    assert!(st.open_path(&dir.path().join("missing.json")).is_err());
+    assert_eq!(st.doc.model, original);
+    assert!(st.variables_dialog.is_some());
+    assert!(st.settings_dialog.is_some());
+    assert!(st.quick_insert.is_some());
+
+    nudge(&mut st);
+    assert!(!st.request(PendingAction::New));
+    assert!(st.modal_open());
+    // The real Escape cancellation route must keep the original model/drafts.
+    let ctx = egui::Context::default();
+    let input = egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    ctx.run_ui(input, |ui| {
+        assert!(sim_gui::panels::confirm_dialog(ui.ctx(), &mut st).is_none());
+    })
+    .drop_without_applying_deltas();
+    assert!(!st.modal_open());
+    assert!(st.variables_dialog.is_some());
+    assert!(st.settings_dialog.is_some());
+    assert!(st.quick_insert.is_some());
+    st.variables_dialog_press(DialogButton::Apply);
+    st.settings_dialog_press(DialogButton::Apply);
+    assert_eq!(st.doc.model.variables["K"], "99");
+    assert_eq!(st.doc.model.config.stop_time, 23.0);
+
+    // The eventual confirmed discard closes the old UI state.
+    assert!(!st.request(PendingAction::New));
+    st.perform(PendingAction::New);
+    assert!(st.variables_dialog.is_none());
+    assert!(st.settings_dialog.is_none());
+    assert!(st.quick_insert.is_none());
+    assert!(!st.doc.history.is_dirty());
+}
+
+#[test]
+fn quick_insert_is_scoped_to_current_system_but_model_drafts_are_not() {
+    let mut st = AppState::new();
+    let sid = st
+        .add_block_at("SubSystem", sim_core::geom::Point::new(20.0, 30.0))
+        .unwrap();
+    open_document_drafts(&mut st);
+    st.open_subsystem(BlockId(9999));
+    assert!(st.quick_insert.is_some());
+    st.handle_action(CanvasAction::OpenSubsystem(sid));
+    assert!(st.quick_insert.is_none());
+    assert!(st.settings_dialog.is_some());
+    assert!(st.variables_dialog.is_some());
+    st.handle_action(CanvasAction::QuickInsert {
+        at: sim_core::geom::Point::new(0.0, 0.0),
+    });
+    st.handle_action(CanvasAction::GoToParent);
+    assert!(st.quick_insert.is_none());
+
+    st.handle_action(CanvasAction::OpenSubsystem(sid));
+    st.handle_action(CanvasAction::QuickInsert {
+        at: sim_core::geom::Point::new(0.0, 0.0),
+    });
+    st.handle_action(CanvasAction::Undo); // subsystem creation was last history entry
+    assert!(st.doc.path.is_root());
+    assert!(st.quick_insert.is_none());
+}
+
+#[test]
+fn confirmation_is_exclusive_over_modeless_drafts_and_quick_insert() {
+    use sim_gui::dialogs::DialogButton;
+    let mut st = opened();
+    open_document_drafts(&mut st);
+    st.quick_insert.as_mut().unwrap().query = "Gain".into();
+    st.open_parameters(BlockId(2));
+    nudge(&mut st);
+    let before = st.doc.model.clone();
+    assert!(!st.request(PendingAction::New));
+    let ctx = egui::Context::default();
+    // Actual UI order: the modeless popup is rendered before the modal.
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            ..Default::default()
+        };
+        ctx.run_ui(input, |ui| {
+            sim_gui::panels::param_dialog(ui.ctx(), &mut st);
+            sim_gui::panels::settings_dialog(ui.ctx(), &mut st);
+            sim_gui::panels::quick_insert(ui.ctx(), &mut st, egui::Pos2::ZERO);
+            assert!(sim_gui::panels::confirm_dialog(ui.ctx(), &mut st).is_none());
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(
+            st.doc.model, before,
+            "key {key:?} changed model behind modal"
+        );
+        assert!(
+            st.quick_insert.is_some(),
+            "key {key:?} closed draft behind modal"
+        );
+        assert_eq!(st.quick_insert.as_ref().unwrap().query, "Gain");
+        if key == egui::Key::Enter {
+            assert!(st.modal_open());
+            // Even a late dialog event cannot commit while the confirmation owns input.
+            st.variables_dialog_press(DialogButton::Apply);
+            st.settings_dialog_press(DialogButton::Apply);
+            st.param_dialog_press(DialogButton::Cancel);
+            assert_eq!(st.doc.model, before);
+            assert!(st.param_dialog.is_some());
+        }
+    }
+    assert!(!st.modal_open());
+    assert!(st.param_dialog.is_some());
+    assert!(st.variables_dialog.is_some());
+    assert!(st.settings_dialog.is_some());
+}
