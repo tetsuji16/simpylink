@@ -72,7 +72,11 @@ fn read_attrs(
         .collect()
 }
 
-/// Parses bytes into a lossless tree.
+// XmlNode owns its children recursively; bound the depth even on error paths
+// so Drop, Clone, and serialization are safe for parsed input.
+const MAX_XML_ELEMENT_DEPTH: usize = 256;
+
+/// Parses bytes into a lossless tree (at most 256 nested elements).
 pub fn parse_xml(part: &str, bytes: &[u8]) -> Result<XmlDocument, SlxError> {
     let err = |m: String| SlxError::Xml {
         part: part.into(),
@@ -94,6 +98,11 @@ pub fn parse_xml(part: &str, bytes: &[u8]) -> Result<XmlDocument, SlxError> {
             .map_err(|e| err(e.to_string()))?;
         match ev {
             Event::Start(e) => {
+                if stack.len() >= MAX_XML_ELEMENT_DEPTH {
+                    return Err(err(format!(
+                        "XML element depth limit {MAX_XML_ELEMENT_DEPTH} exceeded"
+                    )));
+                }
                 let attrs = read_attrs(part, &e)?;
                 stack.push(XmlElement {
                     name: s(e.name().as_ref()),
@@ -103,6 +112,11 @@ pub fn parse_xml(part: &str, bytes: &[u8]) -> Result<XmlDocument, SlxError> {
                 });
             }
             Event::Empty(e) => {
+                if stack.len() >= MAX_XML_ELEMENT_DEPTH {
+                    return Err(err(format!(
+                        "XML element depth limit {MAX_XML_ELEMENT_DEPTH} exceeded"
+                    )));
+                }
                 let attrs = read_attrs(part, &e)?;
                 let el = XmlElement {
                     name: s(e.name().as_ref()),
