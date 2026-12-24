@@ -15,6 +15,6 @@ mod tests {
         assert!(!RUNTIME_FORMAT1.contains('\r') && !RUNTIME_FORMAT1.contains('\t'));
         assert!(RUNTIME_FORMAT1.lines().all(|l| !l.ends_with(' ')));
         // Keep the generated runtime in sync with its golden fixtures.
-        assert_eq!(RUNTIME_FORMAT1.lines().count(), 273);
+        assert_eq!(RUNTIME_FORMAT1.lines().count(), 274);
     }
 }

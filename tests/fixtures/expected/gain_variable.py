@@ -170,7 +170,8 @@ def major_time_points(at_time=None):
     # This aligns 3 * 0.1 with 2 * 0.15 without flattening nearby valid ticks.
     from fractions import Fraction
 
-    values = [START_TIME, STOP_TIME, OUTPUT_STEP, *BREAKPOINTS]
+    breakpoints = globals().get("SCHEDULE_BREAKPOINTS", BREAKPOINTS)
+    values = [START_TIME, STOP_TIME, OUTPUT_STEP, *breakpoints]
     values.extend(v for rate in DISCRETE_RATES for v in rate)
     if FIXED_STEP is not None:
         values.append(FIXED_STEP)
@@ -209,7 +210,7 @@ def major_time_points(at_time=None):
     events = [(t, "output", None) for t in grid(start, ticks[OUTPUT_STEP])]
     if at_time is None or at_time == STOP_TIME:
         events.append((stop, "output", None))
-    events.extend((ticks[t], "break", None) for t in BREAKPOINTS if start <= ticks[t] <= stop and (at_time is None or at_time == t))
+    events.extend((ticks[t], "break", None) for t in breakpoints if start <= ticks[t] <= stop and (at_time is None or at_time == float(t)))
     for index, (period, offset) in enumerate(DISCRETE_RATES):
         events.extend((t, "hit", index) for t in grid(ticks[offset], ticks[period]))
     if FIXED_STEP is not None:

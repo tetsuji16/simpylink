@@ -42,12 +42,26 @@ pub struct SimIr {
     pub discrete_rates: Vec<(f64, f64)>,
     /// Times in seconds where the solver must stop and restart (e.g. Step edges), sorted.
     pub breakpoints: Vec<f64>,
+    /// Exact decimal breakpoint identities when pulses have scheduled edges.
+    /// Empty for models using the legacy ordinary breakpoint list.
+    pub precise_breakpoints: Vec<String>,
+    /// Initial state and transition times by Pulse block SID.
+    pub pulse_schedules: std::collections::BTreeMap<BlockId, IrPulseSchedule>,
     /// Logged channels in output column order.
     pub logs: Vec<IrLog>,
     /// Zero crossings located by the variable-step solver, in execution order (#165).
     pub zero_crossings: Vec<IrZeroCrossing>,
     /// Evaluated model variables in name order (informational, #156).
     pub variables: Vec<IrVariable>,
+}
+
+/// Authoritative right-continuous pulse state inside the simulation horizon.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IrPulseSchedule {
+    /// Whether the pulse is high at the exact configured start time.
+    pub initial_high: bool,
+    /// Ordered float times of alternating state transitions after start.
+    pub transitions: Vec<f64>,
 }
 
 /// One evaluated model variable (informational in generated code).
@@ -398,14 +412,14 @@ pub enum IrBlockKind {
     },
     /// Outputs the simulation time.
     Clock,
-    /// Time-based Pulse Generator (#171): `amplitude` for `width_frac` of each period.
+    /// Time-based Pulse Generator (#171): `amplitude` for `width_percent` percent of each period.
     Pulse {
         /// Pulse height.
         amplitude: f64,
         /// Period in seconds.
         period: f64,
-        /// Fraction of the period that is high, in (0, 1].
-        width_frac: f64,
+        /// Percent of the period that is high, strictly between 0 and 100.
+        width_percent: f64,
         /// Phase delay in seconds before the first pulse.
         delay: f64,
     },
