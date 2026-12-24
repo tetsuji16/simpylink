@@ -95,61 +95,128 @@ fn required_part(pkg: &OpcPackage, name: &str, missing: &str) -> Result<XmlDocum
     parse_xml(name, &part.data)
 }
 
+// The in-memory representation expands references into a tree. Bound that
+// expansion independently of the ZIP byte/part limits before recursing into it.
+const MAX_SYSTEM_DEPTH: usize = 64;
+const MAX_EXPANDED_SYSTEMS: usize = 100_000;
+const MAX_EXPANDED_BLOCKS: usize = 1_000_000;
+
+#[derive(Clone, Copy)]
+struct SystemShape {
+    depth: usize,
+    systems: usize,
+    blocks: usize,
+}
+
 fn collect_sids(pkg: &OpcPackage, split: bool) -> Result<Vec<String>, SlxError> {
+    fn check(shape: SystemShape, depth: usize, part: &str) -> Result<(), SlxError> {
+        if depth.saturating_add(shape.depth) > MAX_SYSTEM_DEPTH {
+            return Err(SlxError::Unsupported(format!(
+                "system hierarchy exceeds depth limit {MAX_SYSTEM_DEPTH} at {part}"
+            )));
+        }
+        if shape.systems > MAX_EXPANDED_SYSTEMS || shape.blocks > MAX_EXPANDED_BLOCKS {
+            return Err(SlxError::Unsupported(format!(
+                "expanded system hierarchy exceeds {MAX_EXPANDED_SYSTEMS} systems or {MAX_EXPANDED_BLOCKS} blocks at {part}"
+            )));
+        }
+        Ok(())
+    }
+
     fn walk(
         pkg: &OpcPackage,
         sys: &XmlElement,
-        seen: &mut BTreeSet<String>,
+        active: &mut Vec<String>,
+        completed: &mut BTreeMap<String, SystemShape>,
         out: &mut Vec<String>,
-    ) -> Result<(), SlxError> {
+        depth: usize,
+    ) -> Result<SystemShape, SlxError> {
+        let mut shape = SystemShape {
+            depth: 1,
+            systems: 1,
+            blocks: 0,
+        };
+        check(shape, depth, active.last().map_or("", String::as_str))?;
         for block in sys.children_named("Block") {
+            shape.blocks += 1;
             if let Some(sid) = block.attr("SID") {
                 out.push(sid);
             }
             if let Some(child) = block.children_named("System").next() {
-                if let Some(reference) = child.attr("Ref") {
+                let child_shape = if let Some(reference) = child.attr("Ref") {
                     let part = format!("simulink/systems/{reference}.xml");
-                    if seen.insert(part.clone()) {
-                        // A missing part is reported later as "not found"; one that exists
-                        // but cannot be parsed breaks the read.
-                        if let Some(p) = pkg.part(&part) {
-                            let doc = parse_xml(&part, &p.data)?;
-                            if let Some(root) = doc.root() {
-                                walk(pkg, root, seen, out)?;
-                            }
+                    if active.contains(&part) {
+                        return Err(SlxError::Unsupported(format!(
+                            "cyclic system reference in block SID {}: {} -> {part}",
+                            block.attr("SID").as_deref().unwrap_or("(missing)"),
+                            active.join(" -> ")
+                        )));
+                    }
+                    if let Some(&previous) = completed.get(&part) {
+                        // A shared (already completed) reference is not a cycle.
+                        // Account for its expansion at this distinct placement.
+                        check(previous, depth + 1, &part)?;
+                        Some(previous)
+                    } else if let Some(p) = pkg.part(&part) {
+                        let doc = parse_xml(&part, &p.data)?;
+                        if let Some(root) = doc.root() {
+                            active.push(part.clone());
+                            let result = walk(pkg, root, active, completed, out, depth + 1);
+                            active.pop();
+                            let result = result?;
+                            completed.insert(part, result);
+                            Some(result)
+                        } else {
+                            None
                         }
+                    } else {
+                        // Missing parts keep their existing import warning; they
+                        // are not a cycle and cannot be expanded.
+                        None
                     }
                 } else {
-                    walk(pkg, child, seen, out)?;
+                    Some(walk(pkg, child, active, completed, out, depth + 1)?)
+                };
+                if let Some(child) = child_shape {
+                    shape.depth = shape.depth.max(1 + child.depth);
+                    shape.systems = shape.systems.saturating_add(child.systems);
+                    shape.blocks = shape.blocks.saturating_add(child.blocks);
                 }
             }
+            check(shape, depth, active.last().map_or("", String::as_str))?;
         }
-        Ok(())
+        Ok(shape)
     }
     let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let root = if split {
-        pkg.part(ROOT_SYS)
-            .map(|p| parse_xml(ROOT_SYS, &p.data))
-            .transpose()?
-    } else {
-        pkg.part(BD).map(|p| parse_xml(BD, &p.data)).transpose()?
-    };
+    let mut completed = BTreeMap::new();
+    let root_part = if split { ROOT_SYS } else { BD };
+    let root = pkg
+        .part(root_part)
+        .map(|p| parse_xml(root_part, &p.data))
+        .transpose()?;
     if let Some(doc) = root {
-        if split {
-            if let Some(sys) = doc.root() {
-                walk(pkg, sys, &mut seen, &mut out)?;
-            }
-        } else if let Some(sys) = doc
-            .root()
-            .and_then(|r| {
-                r.children_named("Model")
-                    .next()
-                    .or(if r.name == "Model" { Some(r) } else { None })
-            })
-            .and_then(|m| m.children_named("System").next())
-        {
-            walk(pkg, sys, &mut seen, &mut out)?;
+        let system = if split {
+            doc.root()
+        } else {
+            doc.root()
+                .and_then(|r| {
+                    r.children_named("Model").next().or(if r.name == "Model" {
+                        Some(r)
+                    } else {
+                        None
+                    })
+                })
+                .and_then(|m| m.children_named("System").next())
+        };
+        if let Some(sys) = system {
+            walk(
+                pkg,
+                sys,
+                &mut vec![root_part.into()],
+                &mut completed,
+                &mut out,
+                0,
+            )?;
         }
     }
     Ok(out)
