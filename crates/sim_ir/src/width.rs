@@ -166,6 +166,7 @@ fn out_widths(
         | IrBlockKind::SineWave { .. }
         | IrBlockKind::Clock
         | IrBlockKind::Pulse { .. }
+        | IrBlockKind::RepeatingSequence { .. }
         | IrBlockKind::Ramp { .. } => 1,
         IrBlockKind::Gain { .. } => ins.first().copied().unwrap_or(1),
         IrBlockKind::GainVector { gains } => {

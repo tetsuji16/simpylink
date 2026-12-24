@@ -42,7 +42,7 @@ pub struct SimIr {
     pub discrete_rates: Vec<(f64, f64)>,
     /// Times in seconds where the solver must stop and restart (e.g. Step edges), sorted.
     pub breakpoints: Vec<f64>,
-    /// Exact decimal breakpoint identities when pulses have scheduled edges.
+    /// Exact decimal breakpoint identities for scheduled periodic source knots or edges.
     /// Empty for models using the legacy ordinary breakpoint list.
     pub precise_breakpoints: Vec<String>,
     /// Initial state and transition times by Pulse block SID.
@@ -425,6 +425,15 @@ pub enum IrBlockKind {
         /// Phase delay in seconds before the first pulse.
         delay: f64,
     },
+    /// Continuous periodic scalar piecewise-linear source.
+    RepeatingSequence {
+        /// Vector of knot times within one period.
+        times: Vec<f64>,
+        /// Values at each knot, including the left limit at the end.
+        values: Vec<f64>,
+        /// Compiled absolute knot times (including zero and one following knot if needed).
+        knots: Vec<(f64, String)>,
+    },
     /// Ramp (#171): `x0` until `start`, then rising at `slope`.
     Ramp {
         /// Slope in units per second.
@@ -460,6 +469,7 @@ impl IrBlockKind {
             | IrBlockKind::SineWave { .. }
             | IrBlockKind::Clock
             | IrBlockKind::Pulse { .. }
+            | IrBlockKind::RepeatingSequence { .. }
             | IrBlockKind::Ramp { .. } => false,
             IrBlockKind::Gain { .. }
             | IrBlockKind::GainVector { .. }

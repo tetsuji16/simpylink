@@ -613,6 +613,19 @@ static REGISTRY: &[BlockSpec] = &[
         description: "Signal that rises at a constant slope from the start time",
     },
     BlockSpec {
+        block_type: "RepeatingSequence",
+        display_name: "Repeating Sequence",
+        library: "Sources",
+        default_size: (30.0, 30.0),
+        params: &[
+            p("rep_seq_t", "Time values", "[0 2]", VECTOR),
+            p("rep_seq_y", "Output values", "[0 2]", VECTOR),
+        ],
+        ports: ports_0_1,
+        base_name: "Repeating Sequence",
+        description: "Periodic scalar piecewise linear signal",
+    },
+    BlockSpec {
         block_type: "DiscreteIntegrator",
         display_name: "Discrete-Time Integrator",
         library: "Discrete",

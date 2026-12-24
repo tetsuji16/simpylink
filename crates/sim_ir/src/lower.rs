@@ -720,6 +720,41 @@ pub fn lower_block_in(
                 cont,
             )
         }
+        "RepeatingSequence" => {
+            if l.b.params.contains_key("__repeating_unsupported_xml") {
+                return Err(l.unsupported("unsupported Repeating Sequence masked XML"));
+            }
+            if l.b
+                .params
+                .get("OutDataTypeStr")
+                .is_some_and(|v| v != "double")
+            {
+                return Err(l.unsupported("Repeating Sequence supports real double output only"));
+            }
+            if l.st()?.is_some_and(|st| Some(st) != cont) {
+                return Err(
+                    l.unsupported("Repeating Sequence supports continuous sample time only")
+                );
+            }
+            let times = l.vector("rep_seq_t")?;
+            let values = l.vector("rep_seq_y")?;
+            if times.len() < 2
+                || times.len() != values.len()
+                || times[0] != 0.0
+                || !times.iter().chain(&values).all(|v| v.is_finite())
+                || times.windows(2).any(|w| w[0] >= w[1])
+            {
+                return Err(l.domain("Repeating Sequence requires equal finite vectors with at least two values, strictly increasing times starting at zero"));
+            }
+            (
+                IrBlockKind::RepeatingSequence {
+                    times,
+                    values,
+                    knots: Vec::new(),
+                },
+                cont,
+            )
+        }
         "Ramp" => {
             let (slope, start, x0) = (
                 l.scalar("slope")?,
