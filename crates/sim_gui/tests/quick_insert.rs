@@ -93,3 +93,62 @@ fn highlight_resets_when_nothing_matches() {
     st.move_highlight(1);
     assert_eq!(st.highlighted, 0);
 }
+
+#[test]
+fn from_workspace_search_and_keyboard_placement_preserve_common_defaults() {
+    use egui::{Context, Event, Key, Modifiers, RawInput};
+    use sim_gui::{canvas::controller::CanvasAction, panels, state::AppState};
+
+    // New source blocks should not displace the established empty-query
+    // common shortcuts. Search remains prefix-first in either spelling.
+    for query in ["fromw", "from work"] {
+        let got = types(&search_blocks(query, 10));
+        assert_eq!(got.first(), Some(&"FromWorkspace"), "{query}: {got:?}");
+    }
+    let ctx = Context::default();
+    let mut state = AppState::new();
+    let at = Point::new(150.0, 100.0);
+    state.handle_action(CanvasAction::QuickInsert { at });
+    let run = |state: &mut AppState, events: Vec<Event>| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| panels::quick_insert(ui.ctx(), state, egui::Pos2::ZERO),
+        );
+        // No renderer in this headless interaction test.
+        output.textures_delta.clear();
+    };
+    run(&mut state, vec![]);
+    run(&mut state, vec![Event::Text("from work".into())]);
+    let popup = state.quick_insert.as_ref().unwrap();
+    assert_eq!(popup.query, "from work");
+    assert_eq!(popup.chosen(), Some("FromWorkspace"));
+    run(
+        &mut state,
+        vec![Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    assert!(state.quick_insert.is_none());
+    let block = state
+        .current_system()
+        .blocks
+        .iter()
+        .find(|b| b.block_type == "FromWorkspace")
+        .unwrap();
+    assert_eq!(block.position.center(), at);
+    assert_eq!(block.params["VariableName"], "simin");
+    assert_eq!(block.params["SampleTime"], "0");
+    assert_eq!(block.params["Interpolate"], "on");
+    assert_eq!(block.params["OutputAfterFinalValue"], "Extrapolation");
+}
