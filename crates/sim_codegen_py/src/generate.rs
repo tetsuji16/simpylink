@@ -160,13 +160,13 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
         IrBlockKind::Pulse {
             amplitude,
             period,
-            width_frac,
+            width_percent,
             delay,
         } => {
             items.push(("AMPLITUDE", py_float(*amplitude)?));
-            items.push(("PERIOD", py_float(*period)?));
-            items.push(("WIDTH", py_float(*width_frac)?));
-            items.push(("DELAY", py_float(*delay)?));
+            items.push(("PERIOD", py_str(&period.to_string())));
+            items.push(("WIDTH_PERCENT", py_str(&width_percent.to_string())));
+            items.push(("DELAY", py_str(&delay.to_string())));
         }
         IrBlockKind::Delay { x0, .. } => items.push(("INITIAL_CONDITION", py_float(*x0)?)),
         IrBlockKind::DiscreteTransferFcn { a, b: bv, c, d, x0 } => {
@@ -220,6 +220,24 @@ fn has_block_memory(b: &IrBlock) -> bool {
         _ => false,
     }
 }
+
+/// Pulse evaluation, emitted only when used.
+const PULSE_HELPER: &str = r#"def _pulse_high(t, delay, period, width_percent, initial_high, transitions):
+    """Use the compiled pulse transitions, never approximate a future edge."""
+    if START_TIME <= t <= STOP_TIME:
+        from bisect import bisect_right
+
+        return initial_high != (bisect_right(transitions, t) % 2 == 1)
+    # Direct callers outside the configured horizon have no scheduled edges.
+    # Evaluate their decimal time against the exact mathematical phase.
+    from fractions import Fraction
+
+    q = Fraction(str(t))
+    origin = Fraction(delay)
+    step = Fraction(period)
+    high = step * Fraction(width_percent) / 100
+    return q >= origin and (q - origin) % step < high
+"#;
 
 /// Relay mode update (#236), emitted only when used.
 const RELAY_HELPER: &str = r#"def _relay_mode(mode, u, major, on_switch, off_switch):
@@ -683,7 +701,7 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         IrBlockKind::Clock => "t".into(),
         // Piecewise in time: evaluated at the interval start like Step (#171).
         IrBlockKind::Pulse { .. } => format!(
-            "{vb}_AMPLITUDE if _pulse_high(t_seg, {vb}_DELAY, {vb}_PERIOD, {vb}_WIDTH) else 0.0"
+            "{vb}_AMPLITUDE if _pulse_high(t_seg, {vb}_DELAY, {vb}_PERIOD, {vb}_WIDTH_PERCENT, {vb}_INITIAL_HIGH, {vb}_TRANSITIONS) else 0.0"
         ),
         IrBlockKind::Ramp { .. } => {
             format!("{vb}_X0 + {vb}_SLOPE * (t - {vb}_START) if t >= {vb}_START else {vb}_X0")
@@ -974,6 +992,18 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     let sorted = by_sid(ir);
     for b in &sorted {
         params(&mut w, b)?;
+        if matches!(b.kind, IrBlockKind::Pulse { .. }) {
+            let pulse = ir.pulse_schedules.get(&b.sid).ok_or_else(|| {
+                CodegenError::Internal(format!("missing pulse schedule for {:?}", b.sid))
+            })?;
+            let vb = b.var_base.to_uppercase();
+            w.line(&format!(
+                "{vb}_INITIAL_HIGH = {}",
+                if pulse.initial_high { "True" } else { "False" }
+            ));
+            let times: R<Vec<String>> = pulse.transitions.iter().map(|t| py_float(*t)).collect();
+            w.line(&format!("{vb}_TRANSITIONS = [{}]", times?.join(", ")));
+        }
     }
     w.blank();
     w.line(&bar);
@@ -1015,6 +1045,42 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.line(&format!("DISCRETE_RATES = [{}]", rates?.join(", ")));
     let bps: R<Vec<String>> = ir.breakpoints.iter().map(|v| py_float(*v)).collect();
     w.line(&format!("BREAKPOINTS = [{}]", bps?.join(", ")));
+    if !ir.precise_breakpoints.is_empty() {
+        let values: Vec<_> = ir.precise_breakpoints.iter().map(|v| py_str(v)).collect();
+        w.line(&format!("SCHEDULE_BREAKPOINTS = [{}]", values.join(", ")));
+    }
+    // Rust and Python can choose different shortest decimals for the same
+    // binary float at a tie. Keep the compiler's decimal grid authoritative.
+    let mut schedule_times = vec![
+        ir.config.start_time,
+        ir.config.stop_time,
+        ir.config.output_step,
+    ];
+    schedule_times.extend(ir.config.fixed_step);
+    schedule_times.extend(
+        ir.discrete_rates
+            .iter()
+            .flat_map(|&(period, offset)| [period, offset]),
+    );
+    if ir.precise_breakpoints.is_empty() {
+        schedule_times.extend(ir.breakpoints.iter().copied());
+    }
+    schedule_times.sort_by(f64::total_cmp);
+    schedule_times.dedup();
+    let exact: R<Vec<String>> = schedule_times
+        .iter()
+        .map(|&time| {
+            Ok(format!(
+                "{}: {}",
+                py_float(time)?,
+                py_str(&time.to_string())
+            ))
+        })
+        .collect();
+    w.line(&format!(
+        "SCHEDULE_TIME_DECIMALS = {{{}}}",
+        exact?.join(", ")
+    ));
     w.line(&format!("NUM_ZERO_CROSSINGS = {}", ir.zero_crossings.len()));
     if ir.logs.is_empty() {
         w.line("LOG_CHANNELS = []");
@@ -1067,17 +1133,9 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         .iter()
         .any(|b| matches!(b.kind, IrBlockKind::Pulse { .. }))
     {
-        w.line("def _pulse_high(t, delay, period, width):");
-        w.indent();
-        w.line("\"\"\"True while a time-based pulse is high at t (edges within the time tolerance).\"\"\"");
-        w.line("tol = _time_tolerance()");
-        w.line("if t < delay - tol:");
-        w.line("    return False");
-        w.line("phase = (t - delay) % period");
-        w.line("if period - phase <= tol:");
-        w.line("    phase = 0.0");
-        w.line("return phase < period * width - tol");
-        w.dedent();
+        for line in PULSE_HELPER.lines() {
+            w.line(line);
+        }
         w.blank();
         w.blank();
     }

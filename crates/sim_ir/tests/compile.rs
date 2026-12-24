@@ -147,6 +147,8 @@ fn step_gain_scope_ir_exact() {
             num_disc_states: 0,
             discrete_rates: vec![],
             breakpoints: vec![1.0],
+            precise_breakpoints: vec![],
+            pulse_schedules: std::collections::BTreeMap::new(),
             logs: vec![IrLog {
                 name: "Scope/1".into(),
                 block_sid: BlockId(3),
