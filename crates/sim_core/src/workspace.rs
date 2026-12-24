@@ -247,14 +247,26 @@ fn assignment(stmt: &str) -> Option<(String, String)> {
 ///
 /// Only top-level assignments are taken; control flow blocks, line continuations,
 /// lines that mix quotes with comments and any other statement are reported in
-/// `skipped`. No MATLAB code is run.
+/// `skipped`. MATLAB block comments are ignored. No MATLAB code is run.
 pub fn parse_m_assignments(src: &str) -> MImport {
     let mut out = MImport::default();
     let mut depth = 0usize;
+    let mut comment_depth = 0usize;
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
     for (n, raw) in src.lines().enumerate() {
         let lineno = n + 1;
         let trimmed = raw.trim();
-        if trimmed.is_empty() {
+        // MATLAB block comment delimiters must occupy their own lines. Ignore
+        // even nested comments before examining assignments or control flow.
+        if trimmed == "%{" {
+            comment_depth += 1;
+            continue;
+        }
+        if trimmed == "%}" && comment_depth > 0 {
+            comment_depth -= 1;
+            continue;
+        }
+        if comment_depth > 0 || trimmed.is_empty() {
             continue;
         }
         let first_word: String = trimmed

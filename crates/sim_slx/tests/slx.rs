@@ -964,6 +964,46 @@ fn init_fcn_script_variables_are_imported() {
 }
 
 #[test]
+fn init_callback_ignores_block_comments_without_affecting_control_flow() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    std::fs::write(&p, slx_with_init("init_params;")).unwrap();
+    std::fs::write(
+        d.path().join("init_params.m"),
+        "Kp = 3;\nif x > 0\n  %{\nend\nKp = 99;\n  %{\nKp = 88;\n  %}\n%}\nKp = 77;\nend\n%{ inline comment\nKi = 2;\n%{\nKp = 66;\n%}\n",
+    )
+    .unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert_eq!(
+        imp.model.variables,
+        std::collections::BTreeMap::from([
+            ("Kp".to_string(), "3".to_string()),
+            ("Ki".to_string(), "2".to_string()),
+        ])
+    );
+    assert!(!sim_core::diag::has_errors(
+        &sim_core::validate::validate_model(&imp.model)
+    ));
+}
+
+#[test]
+fn init_callback_with_utf8_bom_and_crlf_ignores_initial_block_comment() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    std::fs::write(&p, slx_with_init("init_params;")).unwrap();
+    std::fs::write(
+        d.path().join("init_params.m"),
+        "\u{feff}%{\r\nHidden = 42;\r\n%}\r\nKp = 3;\r\n",
+    )
+    .unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert_eq!(
+        imp.model.variables,
+        std::collections::BTreeMap::from([("Kp".to_string(), "3".to_string())])
+    );
+}
+
+#[test]
 fn callback_that_is_not_a_script_warns() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("m.slx");
