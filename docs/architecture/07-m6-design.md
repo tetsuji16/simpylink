@@ -93,10 +93,10 @@ MODEL_VARIABLES = {
 
 ## 2. 固定ステップソルバー（#99）
 
-### 2.1 データ（骨格で実装済み）
+### 2.1 データ（実装済み）
 - `SolverKind::{FixedDiscrete, Ode1, Ode2, Ode3, Ode4, Ode5}`、`is_fixed_step()`、`simulink_name()`、`SimConfig::fixed_step: Option<f64>`（None = auto）、`IrConfig::fixed_step`。
 - `solver_method()`：`"discrete" | "ode1" … "ode5"`。
-- 骨格の compile は固定ステップを `E_UNSUPPORTED_FEATURE`（`solver '…' is not implemented yet`）で拒否する。
+- compile は固定ステップ5種類と FixedDiscrete を受理し、§2.2 に従い検証する。
 
 ### 2.2 刻み幅の決定（compile）
 - `fixed_step = Some(h)`：`h` が有限の正数で、最短往復10進表現で `h <= stop - start`、でなければ `E_INVALID_CONFIG`。
@@ -107,8 +107,9 @@ MODEL_VARIABLES = {
 
 ### 2.3 実行（固定ランタイムの改訂）
 - 生成ファイルの設定節に `FIXED_STEP = <h>`（可変ステップは `FIXED_STEP = None`）を **常に** 出す。→ 全ゴールデン（`tests/fixtures/expected/*.py`）に1行増える（設計変更による更新であり、期待値の根拠は本節）。
-- `major_time_points()`：`FIXED_STEP` が None でなければ、`{ START + k*h | k ≥ 0, START + k*h ≤ STOP }` の点を `"step"` 種別として追加。出力・固定刻み・離散ヒットの格子は設定値の十進表記から作り、各時刻を最後に一度だけ浮動小数点に変換する。格子上の時刻が厳密に一致する場合のみまとめ、出力には終了時刻も一度だけ含める。異なる時刻を浮動小数点で区別できない場合は、サンプルを黙って欠落させずにエラーとする。この契約は主要時刻の列挙に限り、各ブロック内部の判定許容誤差や、IRにおけるブレークポイント抽出は別途検証する。
-- `simulate()` の積分部分：`SOLVER in FIXED_METHODS`（`("ode1","ode2","ode3","ode4","ode5")`）なら `solve_ivp` の代わりに `x = fixed_step(f, t, t_next, x, SOLVER)`：区間長 `H = t_next - t` を1ステップとして Butcher 表で進める（主要時刻の間隔は h 以下なので、1 区間 = 1 ステップ）。`"discrete"` は積分しない。
+- `major_time_points()`：`FIXED_STEP` が None でなければ、`{ START + k*h | k ≥ 0, START + k*h ≤ STOP }` の点を `"step"` 種別として追加。出力・固定刻み・離散ヒットの格子は設定値の十進表記から作り、各時刻を最後に一度だけ浮動小数点に変換する。格子上の時刻が厳密に一致する場合のみまとめ、出力には終了時刻も一度だけ含める。指定刻みや独立イベントの異なる時刻を浮動小数点で区別できない場合は、サンプルを黙って欠落させずにエラーとする。ただし自動範囲50分割の積分点は §2.2 の規則で統合する。この契約は主要時刻の列挙に限り、各ブロック内部の判定許容誤差や、IRにおけるブレークポイント抽出は別途検証する。
+- 生成コードのランタイム format 1 を継続使用する（別 format 2 は不要）。固定ステップの積分は NumPy の明示ループで実行し、`solve_ivp` は呼ばない。生成ファイルの共通 SciPy import と既存ランナーの環境要件は維持する。
+- `simulate()` の積分部分：`SOLVER in FIXED_METHODS`（`("ode1","ode2","ode3","ode4","ode5")`）なら `solve_ivp` の代わりに `x = fixed_step(f, t, t_next - t, x, SOLVER)`：区間長 `H = t_next - t` を1ステップとして Butcher 表で進める（主要時刻の間隔は h 以下なので、1 区間 = 1 ステップ）。`"discrete"` は積分しない。
 - Butcher 表（係数はランタイムに定数として持つ）：
 
 | method | c | A（下三角、行ごと） | b |
@@ -128,6 +129,7 @@ MODEL_VARIABLES = {
 [9017/3168, −355/33, 46732/5247, 49/176, −5103/18656]
 [35/384, 0, 500/1113, 125/192, −2187/6784, 11/84]
 ```
+- #99 の確定期待値：dx/dt=1−x、x(0)=0、h=0.1、ode4 の10ステップで 1−x は各ステップ 72387/80000 倍となり、x(1)=1−(72387/80000)^10 ≈ 0.6321202255875016。解析的な差分値を `e2e_fixed_step.rs` の独立したオラクルとし、出力点は0,1のみ、実際の固定ステップ10回、solve_ivp未呼出を確認する。これは設計値との比較であり、ネイティブ Simulink R2026b 実測ではない。
 - 既知の差（互換表記「部分」）：Simulink の固定ステップでは出力は刻み時刻にしか存在しない。simpylink は OUTPUT_STEP の時刻とブレークポイントにも主要時刻を置くので、OUTPUT_STEP が h の倍数でない場合や Step の時刻が刻みにない場合は値がずれうる。
 
 ### 2.4 SLX・GUI
