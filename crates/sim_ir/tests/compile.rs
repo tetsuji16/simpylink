@@ -73,6 +73,7 @@ fn step_gain_scope_ir_exact() {
                 abs_tol: 1e-6,
                 max_step: None,
                 fixed_step: None,
+                auto_span_step: false,
                 zero_crossing: true,
             },
             blocks: vec![
@@ -481,4 +482,41 @@ fn treat_as_atomic_unit_must_be_on_or_off() {
         .insert("TreatAsAtomicUnit".into(), "yes".into());
     let f = compile(&m).unwrap_err();
     assert!(f.diagnostics.iter().any(|d| d.code == "E_INVALID_PARAM"));
+}
+
+#[test]
+fn exact_decimal_fixed_step_equal_to_span_is_valid() {
+    let mut m = fx("first_order_lag");
+    m.config.start_time = 0.1;
+    m.config.stop_time = 0.3;
+    m.config.solver = SolverKind::Ode4;
+    m.config.fixed_step = Some(0.2);
+    assert_eq!(compile(&m).unwrap().ir.config.fixed_step, Some(0.2));
+}
+
+#[test]
+fn invalid_nonfinite_or_underflowed_fixed_step_does_not_reach_codegen() {
+    use sim_core::diag::codes::E_INVALID_CONFIG;
+    let mut m = fx("first_order_lag");
+    m.config.solver = SolverKind::Ode4;
+    m.config.start_time = -1e308;
+    m.config.stop_time = 1e308;
+    m.config.fixed_step = Some(f64::INFINITY);
+    assert!(compile(&m)
+        .unwrap_err()
+        .diagnostics
+        .iter()
+        .any(|d| d.code == E_INVALID_CONFIG));
+    m.config.fixed_step = None;
+    assert_eq!(compile(&m).unwrap().ir.config.fixed_step, Some(4e306));
+    m.config.start_time = 0.0;
+    m.config.stop_time = f64::from_bits(1);
+    assert!(compile(&m)
+        .unwrap_err()
+        .diagnostics
+        .iter()
+        .any(|d| d.code == E_INVALID_CONFIG));
+    m.config.start_time = 0.1;
+    m.config.stop_time = 0.3;
+    assert_eq!(compile(&m).unwrap().ir.config.fixed_step, Some(0.004));
 }
