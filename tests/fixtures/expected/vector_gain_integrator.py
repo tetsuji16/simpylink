@@ -261,16 +261,20 @@ def major_time_points(at_time=None, exact=False):
 
 
 def _zero_crossing_events(t_cur, x_cur, d_hold, t_seg):
-    """Terminal events for the zero crossings that are not exactly zero at t_cur."""
+    """Terminal crossings and departure from an exactly-zero plateau."""
     if NUM_ZERO_CROSSINGS == 0:
         return None
     g0 = zero_crossing_signals(t_cur, x_cur, d_hold, t_seg)
     events = []
     for i in range(NUM_ZERO_CROSSINGS):
         if g0[i] == 0.0:
-            # A quantity sitting on zero would stop the solver at once, forever.
-            continue
-        g = (lambda i: lambda tt, xx: zero_crossing_signals(tt, xx, d_hold, t_seg)[i])(i)
+            # Re-arm this signal when it leaves zero. Skipping it for the
+            # interval loses subsequent crossings of a rounded zero plateau.
+            # This pure sign predicate is safe for non-monotonic locator calls.
+            g = (lambda i: lambda tt, xx: -1.0 if zero_crossing_signals(tt, xx, d_hold, t_seg)[i] == 0.0 else 1.0)(i)
+            g.direction = 1
+        else:
+            g = (lambda i: lambda tt, xx: zero_crossing_signals(tt, xx, d_hold, t_seg)[i])(i)
         g.terminal = True
         events.append(g)
     return events or None
@@ -278,9 +282,16 @@ def _zero_crossing_events(t_cur, x_cur, d_hold, t_seg):
 
 def integrate_interval(t, t_next, x, d_hold):
     """Integrate from t to t_next, restarting the solver at each zero crossing."""
-    def solve(t0, t1, x0, events):
+    def solve(t0, t1, x0, events, start_side=None, end_side=None):
+        def rhs(tt, xx):
+            if start_side is not None and tt == t0:
+                tt = start_side
+            if end_side is not None and tt == t1:
+                tt = end_side
+            return compute_derivatives(tt, xx, d_hold, t)
+
         sol = solve_ivp(
-            lambda tt, xx: compute_derivatives(tt, xx, d_hold, t),
+            rhs,
             (t0, t1),
             x0,
             method=SOLVER,
@@ -302,15 +313,25 @@ def integrate_interval(t, t_next, x, d_hold):
             x_cur = sol.y[:, -1].copy()
             break
         t_event = sol.t[-1]
-        eps = 1e-12 * max(1.0, abs(t_event))
-        # The step that found the crossing already used inputs from after it:
-        # integrate again up to just before the crossing.
-        if t_event - eps > t_cur:
-            x_cur = solve(t_cur, t_event - eps, x_cur, None).y[:, -1].copy()
+        if not (t_cur <= t_event <= t_next):
+            raise SimulationError("solver returned an invalid zero crossing time")
+        # Re-integrate through the accepted event, using the left-side time
+        # for an endpoint derivative. Do not accept the locator's trial state
+        # across a discontinuity, or remove elapsed time near the root.
+        if t_event > t_cur:
+            before = math.nextafter(t_event, t_cur)
+            x_cur = solve(t_cur, t_event, x_cur, None, end_side=before).y[:, -1].copy()
         else:
             x_cur = sol.y[:, -1].copy()
-        t_cur = t_event + eps
-        if t_cur >= t_next:
+        if t_event == t_next:
+            break
+        # Advance by exactly one representable instant, integrating the state
+        # over that interval with the right-side time at the initial endpoint.
+        # No distinct representable sample lies between these endpoints.
+        after = math.nextafter(t_event, t_next)
+        x_cur = solve(t_event, after, x_cur, None, start_side=after).y[:, -1].copy()
+        t_cur = after
+        if t_cur == t_next:
             break
     else:
         raise SimulationError(f"too many zero crossings between t={t!r} and t={t_next!r}")
