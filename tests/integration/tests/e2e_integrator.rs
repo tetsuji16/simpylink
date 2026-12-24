@@ -43,3 +43,45 @@ fn integrator_initial_condition_and_unconnected_input() {
         1e-9,
     );
 }
+
+#[test]
+fn major_output_ticks_survive_at_subnanosecond_spacing_and_late_starts() {
+    // dx/dt = 1, x(start) = 0: every output must equal elapsed time.
+    let mut m = load_fixture("const_integrator");
+    m.config.start_time = 0.0;
+    m.config.stop_time = 1e-9;
+    m.config.output_step = 2.5e-10;
+    let r = simulate_model(&m).unwrap();
+    let expected = [0.0, 2.5e-10, 5e-10, 7.5e-10, 1e-9];
+    assert_eq!(r.time, expected);
+    assert_close(&r.channels[0].values, &expected, 1e-22);
+
+    m.config.start_time = 1e9;
+    m.config.stop_time = 1e9 + 0.75;
+    m.config.output_step = 0.25;
+    let r = simulate_model(&m).unwrap();
+    assert_eq!(r.time, [1e9, 1e9 + 0.25, 1e9 + 0.5, 1e9 + 0.75]);
+    assert_close(&r.channels[0].values, &[0.0, 0.25, 0.5, 0.75], 1e-12);
+}
+
+#[test]
+fn distinct_accumulator_ticks_update_once_each_and_unrepresentable_ticks_fail() {
+    let mut m = load_fixture("accumulator");
+    set(&mut m, 3, "SampleTime", "0.25");
+    m.config.start_time = 1e9;
+    m.config.stop_time = 1e9 + 0.75;
+    m.config.output_step = 0.125;
+    let r = simulate_model(&m).unwrap();
+    assert_eq!(r.time.len(), 7);
+    for (i, time) in r.time.iter().enumerate() {
+        assert_eq!(*time, 1e9 + i as f64 * 0.125);
+    }
+    assert_eq!(r.channels[0].values, [0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0]);
+
+    set(&mut m, 3, "SampleTime", "1");
+    m.config.start_time = 1e16;
+    m.config.stop_time = 1e16 + 4.0;
+    m.config.output_step = 2.0;
+    let error = simulate_model(&m).unwrap_err();
+    assert!(error.contains("distinct major times"), "{error}");
+}

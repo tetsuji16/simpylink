@@ -43,3 +43,33 @@ def test_fixed_methods_are_listed():
     script = load_script("first_order_lag.py")
     assert script.FIXED_METHODS == ("ode1", "ode2", "ode3", "ode4", "ode5")
     assert script.FIXED_STEP is None
+
+
+def test_major_grid_preserves_distinct_hits_and_groups_coincident_rates():
+    script = load_script("accumulator.py")
+    script.START_TIME, script.STOP_TIME, script.OUTPUT_STEP = 0.15, 0.31, 0.15
+    script.DISCRETE_RATES = [(0.1, 0.0), (0.15, 0.0), (0.1, 0.0000000001)]
+    script.BREAKPOINTS = [0.1499999999, 0.3100000001]
+    assert script.major_time_points() == [
+        (0.15, True, (1,)),
+        (0.2, False, (0,)),
+        (0.2000000001, False, (2,)),
+        (0.3, True, (0, 1)),
+        (0.3000000001, False, (2,)),
+        (0.31, True, ()),
+    ]
+
+
+@pytest.mark.parametrize("period,output,fixed,offset", [
+    (1, 2, None, 0),   # Adjacent discrete ticks coincide as doubles.
+    (2, 1, None, 0),   # Adjacent output ticks coincide as doubles.
+    (2, 2, 1, 0),      # Adjacent solver ticks coincide as doubles.
+    (4, 4, None, 1),   # A single hit collides with another grid's output.
+])
+def test_major_grid_rejects_indistinguishable_times(period, output, fixed, offset):
+    script = load_script("accumulator.py")
+    script.START_TIME, script.STOP_TIME = 1e16, 1e16 + 4
+    script.OUTPUT_STEP, script.FIXED_STEP = output, fixed
+    script.DISCRETE_RATES = [(period, offset)]
+    with pytest.raises(script.SimulationError, match="distinct major times"):
+        script.simulate()
