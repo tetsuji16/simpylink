@@ -120,3 +120,24 @@ fn import_m_script_into_dialog() {
         .import_m_into_variables_dialog(&d.path().join("missing.m"))
         .is_err());
 }
+
+#[test]
+fn block_commented_script_values_do_not_reach_document() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("params.m");
+    std::fs::write(
+        &p,
+        "\u{feff}%{\r\nK = 99;\r\nUnwanted = 42;\r\n%}\r\nK = 5;\r\nTs = 0.1;\r\n",
+    )
+    .unwrap();
+    let mut st = sim_gui::state::AppState::new();
+    st.doc.model = Model::new("m");
+    st.doc.model.variables = vars(&[("K", "3")]);
+    st.open_variables_dialog();
+    st.import_m_into_variables_dialog(&p).unwrap();
+    assert_eq!(st.doc.model.variables, vars(&[("K", "3")]));
+    st.variables_dialog_press(DialogButton::Ok);
+    assert_eq!(st.doc.model.variables, vars(&[("K", "5"), ("Ts", "0.1")]));
+    assert!(st.doc.history.undo(&mut st.doc.model).unwrap());
+    assert_eq!(st.doc.model.variables, vars(&[("K", "3")]));
+}
