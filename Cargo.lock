@@ -3110,6 +3110,7 @@ dependencies = [
 name = "sim_runner"
 version = "0.4.1"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
