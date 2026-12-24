@@ -151,20 +151,6 @@ impl Default for AppState {
     }
 }
 
-fn find_block_path(sys: &System, sid: BlockId, path: &SystemPath) -> Option<SystemPath> {
-    if sys.block(sid).is_some() {
-        return Some(path.clone());
-    }
-    for b in &sys.blocks {
-        if let Some(c) = &b.system {
-            if let Some(p) = find_block_path(c, sid, &path.child(b.sid)) {
-                return Some(p);
-            }
-        }
-    }
-    None
-}
-
 impl AppState {
     /// Fresh state.
     pub fn new() -> Self {
@@ -330,7 +316,7 @@ impl AppState {
 
     /// Opens the parameter dialog regardless of block kind.
     pub fn open_parameters(&mut self, sid: BlockId) {
-        if let Some(p) = find_block_path(&self.doc.model.root, sid, &SystemPath::root()) {
+        if let Some(p) = self.doc.model.block_path(sid) {
             self.param_dialog = ParamDialogState::open(&self.doc.model, &p, sid);
         }
     }
@@ -818,6 +804,39 @@ impl AppState {
                         summary.error.clone().unwrap_or_default()
                     ),
                 };
+                let warnings = &summary.assertion_warnings;
+                if warnings.count() > 0 {
+                    for w in &warnings.warnings {
+                        let location = if self.run_started_revision == Some(self.revision) {
+                            self.doc
+                                .model
+                                .block_path(BlockId(w.sid))
+                                .map(|p| sim_core::diag::Location::block(&p, BlockId(w.sid)))
+                                .unwrap_or_default()
+                        } else {
+                            Default::default()
+                        };
+                        self.diagnostics.push(Diagnostic::warning(
+                            "W_ASSERTION_FAILED",
+                            w.message(),
+                            location,
+                        ));
+                    }
+                    if let Some(msg) = warnings.omitted_message() {
+                        self.diagnostics.push(Diagnostic::warning(
+                            "W_ASSERTION_WARNINGS_OMITTED",
+                            msg,
+                            Default::default(),
+                        ));
+                    }
+                    self.show_bottom = true;
+                    if summary.status == RunStatus::Succeeded && summary.error.is_none() {
+                        self.status.push_str(&format!(
+                            "; {} assertion warning(s); see Diagnostics",
+                            warnings.count()
+                        ));
+                    }
+                }
                 if summary.error.is_some() {
                     self.show_bottom = true;
                 }

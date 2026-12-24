@@ -200,7 +200,16 @@ pub fn run_run(
         println!("{l}");
     }
     for l in &outcome.stderr {
-        eprintln!("{l}");
+        if !sim_runner::is_assertion_warning_marker(l) {
+            eprintln!("{l}");
+        }
+    }
+    let warnings = sim_runner::assertion_warnings(&outcome.stderr);
+    for w in &warnings.warnings {
+        eprintln!("warning[W_ASSERTION_FAILED]: {}", w.message());
+    }
+    if let Some(msg) = warnings.omitted_message() {
+        eprintln!("warning[W_ASSERTION_WARNINGS_OMITTED]: {msg}");
     }
     if let RunStatus::Failed { message, .. } = &outcome.status {
         eprintln!("error[E_RUN]: {message}");

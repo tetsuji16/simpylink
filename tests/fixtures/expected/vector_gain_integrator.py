@@ -324,6 +324,8 @@ def simulate():
     times = []
     rows = []
     delay_keys = globals().get("_DELAY_TIME_KEYS")
+    check_assertions = globals().get("_check_assertions")
+    warned_assertions = {} if check_assertions is not None else None
     points = major_time_points(exact=delay_keys is not None)
     try:
         for i, point in enumerate(points):
@@ -335,6 +337,8 @@ def simulate():
                     next_point = points[i + 1]
                     delay_keys[next_point[0]] = next_point[3]
             y = compute_outputs(t, x, d, t, hits)
+            if check_assertions is not None:
+                check_assertions(t, y, hits, i == 0, warned_assertions)
             if is_output:
                 times.append(t)
                 rows.append(log_values(y))
@@ -357,6 +361,15 @@ def simulate():
     finally:
         if delay_keys is not None:
             delay_keys.clear()
+        # Emit bounded first-failure records at completion, after solver logs.
+        # Both successful and failed runs can report the preceding warnings.
+        if warned_assertions:
+            for i, warning in enumerate(warned_assertions.values()):
+                if i == 256:
+                    break
+                print("SIMPYLINK:ASSERTION_WARNING " + json.dumps(warning), file=sys.stderr, flush=True)
+            if len(warned_assertions) > 256:
+                print("SIMPYLINK:ASSERTION_WARNING_OMITTED " + str(len(warned_assertions) - 256), file=sys.stderr, flush=True)
 
 
 def _format_number(value):

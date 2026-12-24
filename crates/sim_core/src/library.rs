@@ -90,7 +90,7 @@ pub struct BlockSpec {
 }
 
 /// Library headings in display order.
-pub const LIBRARIES: [&str; 11] = [
+pub const LIBRARIES: [&str; 12] = [
     "Sources",
     "Sinks",
     "Math Operations",
@@ -102,6 +102,7 @@ pub const LIBRARIES: [&str; 11] = [
     "Signal Routing",
     "Signal Attributes",
     "Lookup Tables",
+    "Model Verification",
 ];
 
 const fn p(
@@ -752,6 +753,21 @@ static REGISTRY: &[BlockSpec] = &[
         ports: ports_1_0,
         base_name: "Terminator",
         description: "Terminate an unused signal",
+    },
+    BlockSpec {
+        block_type: "Assertion",
+        display_name: "Assertion",
+        library: "Model Verification",
+        default_size: (35.0, 30.0),
+        params: &[
+            p("enabled", "Enable assertion", "on", ParamKind::Enum(&["on", "off"])),
+            p("stopWhenAssertionFail", "Stop simulation when assertion fails", "on", ParamKind::Enum(&["on", "off"])),
+            p("AssertionFailFcn", "MATLAB callback (unsupported)", "", ParamKind::Text),
+            p("SampleTime", "Sample time", "-1", ParamKind::SampleTime),
+        ],
+        ports: ports_1_0,
+        base_name: "Assertion",
+        description: "Check for zero at scheduled sample times",
     },
     BlockSpec {
         block_type: "ZeroOrderHold",

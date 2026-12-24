@@ -834,6 +834,7 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::Demux { .. }
             | IrBlockKind::Scope
             | IrBlockKind::Display
+            | IrBlockKind::Assertion { .. }
             | IrBlockKind::ToWorkspace { .. }
             | IrBlockKind::Outport { .. }
             | IrBlockKind::Terminator
