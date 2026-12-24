@@ -1132,7 +1132,9 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.line("\"\"\"major is False in solver stages: ZOH samples, Relay modes and delay histories are held.\"\"\"");
     }
     if has_memory {
-        w.line("if major and t <= START_TIME + _time_tolerance():");
+        // The scheduler emits START_TIME exactly once. Initialization is an
+        // identity check, not a neighborhood around the start of the run.
+        w.line("if major and t == START_TIME:");
         w.line("    _reset_block_memory()");
     }
     let mut assigned = vec![];

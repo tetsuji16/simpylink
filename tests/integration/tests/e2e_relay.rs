@@ -128,6 +128,40 @@ fn the_initial_mode_follows_the_first_input() {
     }
 }
 
+/// An on pulse before the step latches the relay. The step then enters the
+/// dead band; neither the next output tick nor a nearby breakpoint can reset it.
+#[test]
+fn relay_memory_survives_ticks_near_the_start() {
+    for (start, step, boundary) in [
+        (0.0, 0.25, 0.25),
+        (1e9, 0.25, 1e9 + 0.25),
+        (-1e9, 0.25, -1e9 + 0.25),
+        (0.0, 1e-11, 1e-11),
+        (1.0, 0.25, f64::from_bits(1.0f64.to_bits() + 1)),
+    ] {
+        let edge = boundary.to_string();
+        let source = blk(
+            1,
+            "Step",
+            &[("Time", &edge), ("Before", "1"), ("After", "0")],
+        );
+        let mut m = chain(source, &HYSTERESIS, start + 3.0 * step, step);
+        m.config.start_time = start;
+        let r = simulate_model(&m).unwrap();
+        // For the decimal tiny-step case, compute these from the literal
+        // expected output times, not from a repeated binary increment.
+        if step == 1e-11 {
+            assert_eq!(r.time, [0.0, 1e-11, 2e-11, 3e-11]);
+        } else {
+            assert_eq!(
+                r.time,
+                [start, start + step, start + 2.0 * step, start + 3.0 * step]
+            );
+        }
+        assert_eq!(r.channels[0].values, [1.0; 4], "start={start}, edge={edge}");
+    }
+}
+
 #[test]
 fn default_parameters_switch_at_eps() {
     let step = blk(1, "Step", &[("Time", "1"), ("Before", "0"), ("After", "1")]);
