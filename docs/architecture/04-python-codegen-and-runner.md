@@ -141,11 +141,13 @@ def major_time_points():
     # This aligns 3 * 0.1 with 2 * 0.15 without flattening nearby valid ticks.
     from fractions import Fraction
 
-    values = [START_TIME, STOP_TIME, OUTPUT_STEP, *BREAKPOINTS]
+    breakpoints = globals().get("SCHEDULE_BREAKPOINTS", BREAKPOINTS)
+    values = [START_TIME, STOP_TIME, OUTPUT_STEP, *breakpoints]
     values.extend(v for rate in DISCRETE_RATES for v in rate)
     if FIXED_STEP is not None:
         values.append(FIXED_STEP)
-    fractions = {v: Fraction(str(v)) for v in values}
+    decimals = globals().get("SCHEDULE_TIME_DECIMALS", {})
+    fractions = {v: Fraction(decimals.get(v, str(v))) for v in values}
     scale = math.lcm(*(r.denominator for r in fractions.values()))
     ticks = {v: r.numerator * (scale // r.denominator) for v, r in fractions.items()}
     start, stop = ticks[START_TIME], ticks[STOP_TIME]
@@ -165,7 +167,7 @@ def major_time_points():
 
     events = [(t, "output", None) for t in grid(start, ticks[OUTPUT_STEP])]
     events.append((stop, "output", None))
-    events.extend((ticks[t], "break", None) for t in BREAKPOINTS if start <= ticks[t] <= stop)
+    events.extend((ticks[t], "break", None) for t in breakpoints if start <= ticks[t] <= stop)
     for index, (period, offset) in enumerate(DISCRETE_RATES):
         events.extend((t, "hit", index) for t in grid(ticks[offset], ticks[period]))
     if FIXED_STEP is not None:
@@ -287,6 +289,8 @@ time,Scope/1
 上記ファイルの `# Fixed runtime (identical in every generated file; generator format 1)` 見出し（直前の空行2行を含む）から末尾までが固定ランタイム。sim_codegen_py はこれを `include_str!("runtime_format1.py")` で埋め込み、**改変せず** 連結する。
 
 固定ステップ（DES-07 §2.3、#159）：`FIXED_STEP` が `None` でなければ `major_time_points()` が `START_TIME + k*FIXED_STEP` を `"step"` 種別で加え（`is_output` は立てない）、`simulate()` は `solve_ivp` の代わりに `fixed_step(fun, t, h, x, method)`（Butcher 表 `_TABLEAUS` による 1 段）で区間を進める。`SOLVER == "discrete"` は積分しない。可変ステップのモデルは `FIXED_STEP = None` の 1 行以外は従来と同一。
+
+Rust と Python の最短往復10進表記は同じ浮動小数点値でも丸めの同点で異なる場合がある。生成された `SCHEDULE_TIME_DECIMALS` に開始・終了・出力・固定刻み・離散レート・通常ブレークポイントのコンパイラ側10進表記を保持し、スケジューラはこれを優先する。古い生成コードのように対応表が無い場合は従来の `str(v)` を使う。
 
 ## 5. 結果ファイル（Python → Rust）
 

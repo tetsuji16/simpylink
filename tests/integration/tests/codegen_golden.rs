@@ -184,3 +184,61 @@ fn model_variables_section() {
         .expect("az.Umax line");
     assert!(m < a);
 }
+
+#[test]
+fn scheduler_decimal_metadata_keeps_public_legacy_default() {
+    let ir = sim_ir::compile(&load_fixture("step_gain_scope"))
+        .unwrap()
+        .ir;
+    let code = generate(&ir, &CodegenOptions::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join(&code.file_name);
+    std::fs::write(&script, &code.source).unwrap();
+    let env = sim_runner::discover_python(&sim_runner::RunnerConfig::default()).unwrap();
+    let output = std::process::Command::new(&env.program)
+        .args(&env.prefix_args)
+        .arg("-c")
+        .arg(
+            r#"
+import runpy, sys
+m = runpy.run_path(sys.argv[1])
+f = m['major_time_points']
+g = f.__globals__
+expected = f()
+assert all(len(point) == 3 for point in expected)
+assert all(f(point[0]) == [point] for point in expected)
+assert g.pop('SCHEDULE_TIME_DECIMALS')
+assert f() == expected
+"#,
+        )
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn scheduler_metadata_uses_compiler_rate_and_offset_decimal_spelling() {
+    let mut m = load_fixture("accumulator");
+    m.config.start_time = 270323614415810.63;
+    m.config.stop_time = m.config.start_time + 1e8;
+    m.config.output_step = 5e7;
+    m.root
+        .blocks
+        .iter_mut()
+        .find(|b| b.sid.0 == 3)
+        .unwrap()
+        .params
+        .insert(
+            "SampleTime".into(),
+            "[1000000000000000,270323614415810.63]".into(),
+        );
+    let ir = sim_ir::compile(&m).unwrap().ir;
+    let source = generate(&ir, &CodegenOptions::default()).unwrap().source;
+    assert!(source.contains("270323614415810.63: \"270323614415810.63\""));
+    assert!(source.contains("1000000000000000"));
+}

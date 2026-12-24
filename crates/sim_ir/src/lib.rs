@@ -5,6 +5,7 @@ pub mod compile;
 pub mod graph;
 pub mod lower;
 pub mod naming;
+mod pulse;
 pub mod realize;
 pub mod sample_time;
 pub mod sort;
