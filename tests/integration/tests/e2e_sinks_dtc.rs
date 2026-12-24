@@ -41,6 +41,30 @@ fn integer_conversion_modes() {
     // rules: (input, type, rounding, saturate, expected).
     let cases = [
         ("-2.5", "int8", "Round", "off", -3.0),
+        // Adjacent representable doubles around the exact half-step. Adding 0.5
+        // first can round a value below the boundary to the integer above it.
+        ("0.49999999999999994", "int8", "Nearest", "off", 0.0),
+        ("0.49999999999999994", "int8", "Round", "off", 0.0),
+        ("-0.49999999999999994", "int8", "Round", "off", 0.0),
+        ("0.5", "int8", "Nearest", "off", 1.0),
+        ("0.5", "int8", "Round", "off", 1.0),
+        ("-0.5", "int8", "Nearest", "off", 0.0),
+        ("-0.5", "int8", "Round", "off", -1.0),
+        ("0.5000000000000001", "int8", "Nearest", "off", 1.0),
+        ("-0.5000000000000001", "int8", "Nearest", "off", -1.0),
+        ("0.5000000000000001", "int8", "Round", "off", 1.0),
+        ("-0.5000000000000001", "int8", "Round", "off", -1.0),
+        ("1.5", "int8", "Nearest", "off", 2.0),
+        ("-1.5", "int8", "Nearest", "off", -1.0),
+        ("1.5", "int8", "Round", "off", 2.0),
+        ("-1.5", "int8", "Round", "off", -2.0),
+        ("127.5", "int8", "Nearest", "on", 127.0),
+        ("127.5", "int8", "Nearest", "off", -128.0),
+        ("-128.5", "int8", "Round", "on", -128.0),
+        ("-128.5", "int8", "Round", "off", 127.0),
+        ("255.5", "uint8", "Round", "off", 0.0),
+        ("9007199254740994", "uint8", "Round", "off", 2.0),
+        ("-9007199254740994", "uint8", "Nearest", "off", 254.0),
         ("2.5", "int8", "Convergent", "off", 2.0),
         ("-2.5", "int8", "Nearest", "off", -2.0),
         ("2.1", "int8", "Ceiling", "off", 3.0),
@@ -69,7 +93,8 @@ fn integer_conversion_modes() {
         }
         let r = simulate_model(&m).unwrap();
         assert_eq!(
-            r.channels[3].values[0], expected,
+            r.channels[3].values,
+            vec![expected; r.time.len()],
             "{value} {ty} {rnd} {sat}"
         );
     }
