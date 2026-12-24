@@ -42,7 +42,7 @@ pub struct SimIr {
     pub discrete_rates: Vec<(f64, f64)>,
     /// Times in seconds where the solver must stop and restart (e.g. Step edges), sorted.
     pub breakpoints: Vec<f64>,
-    /// Exact decimal breakpoint identities when pulses have scheduled edges.
+    /// Exact decimal breakpoint identities for pulse edges and workspace data knots.
     /// Empty for models using the legacy ordinary breakpoint list.
     pub precise_breakpoints: Vec<String>,
     /// Initial state and transition times by Pulse block SID.
@@ -425,6 +425,15 @@ pub enum IrBlockKind {
         /// Phase delay in seconds before the first pulse.
         delay: f64,
     },
+    /// From Workspace: finite scalar real-double samples, linear interpolation.
+    FromWorkspace {
+        /// Strictly increasing timestamps.
+        times: Vec<f64>,
+        /// Sample values.
+        values: Vec<f64>,
+        /// True to hold the last value; false to linearly extrapolate.
+        hold_final: bool,
+    },
     /// Ramp (#171): `x0` until `start`, then rising at `slope`.
     Ramp {
         /// Slope in units per second.
@@ -460,7 +469,8 @@ impl IrBlockKind {
             | IrBlockKind::SineWave { .. }
             | IrBlockKind::Clock
             | IrBlockKind::Pulse { .. }
-            | IrBlockKind::Ramp { .. } => false,
+            | IrBlockKind::Ramp { .. }
+            | IrBlockKind::FromWorkspace { .. } => false,
             IrBlockKind::Gain { .. }
             | IrBlockKind::GainVector { .. }
             | IrBlockKind::Mux { .. }

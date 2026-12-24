@@ -192,6 +192,57 @@ pub fn lower_block_in(
             };
             (kind, l.st()?)
         }
+        "FromWorkspace" => {
+            if l.st()? != cont {
+                return Err(l.unsupported("From Workspace requires continuous SampleTime=0"));
+            }
+            if l.text("Interpolate")? != "on" {
+                return Err(l.unsupported("From Workspace currently requires Interpolate=on"));
+            }
+            if !matches!(l.text("OutDataTypeStr")?, "Inherit: auto" | "double") {
+                return Err(
+                    l.unsupported("From Workspace currently supports only real double data")
+                );
+            }
+            if !matches!(l.text("ZeroCross")?, "on" | "off") {
+                return Err(l.eval_err("ZeroCross", "expected on or off"));
+            }
+            let hold_final = match l.text("OutputAfterFinalValue")? {
+                "Extrapolation" => false,
+                "Holding final value" => true,
+                other => {
+                    return Err(l.unsupported(format!(
+                        "From Workspace output after final value '{other}' is not supported"
+                    )))
+                }
+            };
+            let data = l.matrix("VariableName")?;
+            if data.cols != 2 || data.rows < 2 || data.data.len() != data.rows.saturating_mul(2) {
+                return Err(l.domain("From Workspace data must be an N-by-2 [time value] matrix with at least two rows"));
+            }
+            if !data.data.iter().all(|x| x.is_finite()) {
+                return Err(l.domain(
+                    "From Workspace timestamps and values must be finite in the supported subset",
+                ));
+            }
+            let (rows, _) = data.data.as_chunks::<2>();
+            let times: Vec<_> = rows.iter().map(|row| row[0]).collect();
+            let values: Vec<_> = rows.iter().map(|row| row[1]).collect();
+            if times
+                .windows(2)
+                .any(|w| w[1] <= w[0] || !(w[1] - w[0]).is_finite())
+            {
+                return Err(l.domain("From Workspace timestamps must be strictly increasing with finite positive intervals"));
+            }
+            (
+                IrBlockKind::FromWorkspace {
+                    times,
+                    values,
+                    hold_final,
+                },
+                cont,
+            )
+        }
         "Ground" => (
             IrBlockKind::Constant { value: 0.0 },
             Some(SampleTime::Constant),
