@@ -403,7 +403,59 @@ pub fn lower_block_in(
                 "rSqrt" => SqrtOp::RSqrt,
                 other => return Err(l.eval_err("Operator", format!("unknown operator '{other}'"))),
             };
-            (IrBlockKind::Sqrt { op }, l.st()?)
+            // The supported representation is exact, real double. Preserve
+            // imported settings, but do not silently simulate an unsupported
+            // algorithm or numeric representation as though it were exact.
+            let require = |name: &str, supported: &[&str]| -> Result<(), Diagnostic> {
+                if let Some(v) = block.params.get(name) {
+                    if !supported.contains(&v.trim()) {
+                        return Err(l.unsupported(format!(
+                            "'{}': Sqrt parameter {name}={v:?} is not supported",
+                            block.name
+                        )));
+                    }
+                }
+                Ok(())
+            };
+            require("OutputSignalType", &["auto", "real"])?;
+            require(
+                "OutDataTypeStr",
+                &[
+                    "Inherit: Same as first input",
+                    "Inherit: Inherit via internal rule",
+                    "double",
+                ],
+            )?;
+            require("OutMin", &["[]"])?;
+            require("OutMax", &["[]"])?;
+            match op {
+                SqrtOp::Sqrt => require("SqrtAlgorithmType", &["Exact"])?,
+                SqrtOp::RSqrt => {
+                    // The R2026b documentation uses both capitalizations.
+                    // If both are present neither may request an approximation.
+                    require("RSqrtAlgorithmType", &["Exact"])?;
+                    require("RsqrtAlgorithmType", &["Exact"])?;
+                }
+                SqrtOp::SignedSqrt => {}
+            }
+            if op != SqrtOp::SignedSqrt {
+                // Input/output-derived intermediate types are deliberately
+                // unsupported until signal data types are tracked end to end.
+                require(
+                    "IntermediateResultsDataTypeStr",
+                    &["Inherit: Inherit via internal rule", "double"],
+                )?;
+            }
+            // Explicit discrete/constant timing would require holding this
+            // stateless output between its own sample hits. The evaluator
+            // does not currently implement such a hold for Sqrt.
+            let st = l.st()?;
+            if !matches!(st, None | Some(SampleTime::Continuous)) {
+                return Err(l.unsupported(
+                    "Sqrt currently requires inherited SampleTime=-1 or continuous SampleTime=0",
+                ));
+            }
+            (IrBlockKind::Sqrt { op }, st)
         }
         "MinMax" => {
             let is_max = match l.text("Function")? {

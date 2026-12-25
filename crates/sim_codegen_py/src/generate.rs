@@ -411,6 +411,23 @@ fn minmax_expr(c: &Ctx, b: &IrBlock, is_max: bool, inputs: u32) -> String {
     }
 }
 
+/// Exact real-double square-root operations. NumPy follows IEEE arithmetic:
+/// negative real sqrt gives NaN, and reciprocal sqrt of zero gives infinity.
+/// Keep the scalar contract as a Python float and the vector shape unchanged.
+fn sqrt_expr(c: &Ctx, b: &IrBlock, op: SqrtOp) -> String {
+    let u = c.u(b, 0);
+    let expr = match op {
+        SqrtOp::Sqrt => format!("np.sqrt({u})"),
+        SqrtOp::SignedSqrt => format!("np.copysign(np.sqrt(np.abs({u})), {u})"),
+        SqrtOp::RSqrt => format!("np.divide(1.0, np.sqrt({u}))"),
+    };
+    if b.width <= 1 {
+        format!("float({expr})")
+    } else {
+        expr
+    }
+}
+
 /// Output expression for a block with vector signals (#162), or none when the
 /// scalar expression already works element-wise through NumPy broadcasting.
 fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
@@ -442,6 +459,7 @@ fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         }
         IrBlockKind::Sum { .. } | IrBlockKind::Product { .. } => None,
         IrBlockKind::Abs => Some(format!("np.abs({})", c.u(b, 0))),
+        IrBlockKind::Sqrt { op } => Some(sqrt_expr(c, b, *op)),
         IrBlockKind::MinMax { is_max, inputs } => Some(minmax_expr(c, b, *is_max, *inputs)),
         IrBlockKind::Saturate { .. } => Some(format!(
             "np.clip({}, {vb}_LOWER_LIMIT, {vb}_UPPER_LIMIT)",
@@ -760,14 +778,7 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
                 }
             }
         }
-        IrBlockKind::Sqrt { op } => {
-            let u = c.u(b, 0);
-            match op {
-                SqrtOp::Sqrt => format!("math.sqrt({u})"),
-                SqrtOp::SignedSqrt => format!("math.copysign(math.sqrt(abs({u})), {u})"),
-                SqrtOp::RSqrt => format!("1.0 / math.sqrt({u})"),
-            }
-        }
+        IrBlockKind::Sqrt { op } => sqrt_expr(c, b, *op),
         IrBlockKind::MinMax { is_max, inputs } => minmax_expr(c, b, *is_max, *inputs),
         IrBlockKind::Relay { .. } => format!(
             "{vb}_ON_OUTPUT if {}[0] else {vb}_OFF_OUTPUT",

@@ -942,6 +942,32 @@ impl Reader<'_> {
                     params.insert(p.name.to_string(), v.clone());
                 }
             }
+            // The Sqrt editor exposes its supported operator. Keep explicit
+            // execution settings from SLX as well, so lowering can reject
+            // unsupported numeric modes rather than quietly use defaults.
+            // Omitted settings remain omitted for older JSON/SLX round trips.
+            if bt == "Sqrt" {
+                for name in [
+                    "OutputSignalType",
+                    "SampleTime",
+                    "SqrtAlgorithmType",
+                    "RSqrtAlgorithmType",
+                    "RsqrtAlgorithmType",
+                    "NumberOfDataPoints",
+                    "Iterations",
+                    "IntermediateResultsDataTypeStr",
+                    "OutDataTypeStr",
+                    "OutMin",
+                    "OutMax",
+                    "RndMeth",
+                    "LockScale",
+                    "SaturateOnIntegerOverflow",
+                ] {
+                    if let Some(v) = ps.get(name) {
+                        params.insert(name.to_string(), v.clone());
+                    }
+                }
+            }
             if bt == "Selector" {
                 for (_, alias) in sim_core::library::SELECTOR_PARAM_ALIASES {
                     if let Some(raw) = ps.get(alias) {
