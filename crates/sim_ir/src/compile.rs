@@ -866,6 +866,7 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::MinMax { .. }
             | IrBlockKind::Bias { .. }
             | IrBlockKind::Abs
+            | IrBlockKind::Sqrt { .. }
             | IrBlockKind::Saturate { .. }
             | IrBlockKind::Switch { .. }
             | IrBlockKind::Integrator { .. }
