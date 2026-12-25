@@ -43,20 +43,40 @@ fn last_property<'a>(parent: &'a mut XmlElement, key: &str) -> Option<&'a mut Xm
 /// The reader takes the last InstanceData override before falling back to direct
 /// properties. Update that same value; writing a shadowed property loses edits.
 fn set_block_param(xml: &mut XmlElement, model: &Block, key: &str, value: &str) {
+    if model.block_type == "Selector" {
+        if let Some((_, alias)) = sim_core::library::SELECTOR_PARAM_ALIASES
+            .iter()
+            .find(|(canonical, _)| *canonical == key)
+        {
+            // The importer normalized a supported array alias. When editing
+            // the effective value, update that original representation too.
+            // Explicitly retained malformed/conflicting aliases are not
+            // overwritten: the user must resolve them, not lose raw data.
+            if !model.params.contains_key(*alias) && last_property(xml, alias).is_some() {
+                set_p(xml, alias, &format!("{{'{}'}}", value.replace('\'', "''")));
+                if last_property(xml, key).is_none() {
+                    return;
+                }
+            }
+        }
+    }
     let masked = match model.block_type.as_str() {
         "PIDController" => matches!(
             key,
             "P" | "I" | "D" | "N" | "Controller" | "Form" | "TimeDomain"
         ),
         "Ramp" => matches!(key, "slope" | "start" | "InitialOutput"),
+        "RepeatingSequence" => matches!(
+            key,
+            "rep_seq_t" | "rep_seq_y" | "SampleTime" | "OutDataTypeStr"
+        ),
         _ => false,
     };
-    if !masked
-        || !matches!(
-            xml.attr("BlockType").as_deref(),
-            Some("Reference" | "SubSystem")
-        )
-    {
+    let xml_type = xml.attr("BlockType");
+    let mask_owner = matches!(xml_type.as_deref(), Some("Reference" | "SubSystem"))
+        || (model.block_type == "RepeatingSequence"
+            && xml_type.as_deref() == Some("RepeatingSequence"));
+    if !masked || !mask_owner {
         set_p(xml, key, value);
         return;
     }
@@ -100,9 +120,14 @@ fn p_el(name: &str, value: &str) -> XmlElement {
 fn block_element(block: &Block, sid: &str, split: bool) -> XmlElement {
     let mut e = XmlElement::new("Block");
     let pid = block.block_type == "PIDController";
+    let repeating = block.block_type == "RepeatingSequence";
     e.set_attr(
         "BlockType",
-        if pid { "Reference" } else { &block.block_type },
+        if pid || repeating {
+            "Reference"
+        } else {
+            &block.block_type
+        },
     );
     e.set_attr("Name", &block.name);
     e.set_attr("SID", sid);
@@ -133,6 +158,17 @@ fn block_element(block: &Block, sid: &str, split: bool) -> XmlElement {
         }
         e.push(instance);
     }
+    if repeating {
+        e.push(p_el("SourceBlock", "simulink/Sources/Repeating Sequence"));
+        e.push(p_el("SourceType", "Repeating Sequence"));
+        let mut instance = XmlElement::new("InstanceData");
+        for key in ["rep_seq_t", "rep_seq_y", "SampleTime", "OutDataTypeStr"] {
+            if let Some(value) = block.params.get(key) {
+                instance.push(p_el(key, value));
+            }
+        }
+        e.push(instance);
+    }
     if block.params.contains_key("__opaque_inputs") || block.params.contains_key("__opaque_outputs")
     {
         let mut counts = XmlElement::new("PortCounts");
@@ -146,7 +182,7 @@ fn block_element(block: &Block, sid: &str, split: bool) -> XmlElement {
         e.push(counts);
     }
     for (key, value) in &block.params {
-        if pid && key != "Commented" {
+        if (pid || repeating) && key != "Commented" {
             continue;
         }
         if !key.starts_with("__") {
@@ -296,6 +332,23 @@ fn patch_system(
                 ),
             );
         }
+        if (sim_core::library::selector_has_nested_xml(old)
+            || sim_core::library::selector_has_nested_xml(new))
+            && old.params != new.params
+        {
+            return Err(crate::error::SlxError::Unsupported(format!(
+                "cannot change Selector '{}' parameters containing unsupported nested XML",
+                new.name
+            )));
+        }
+        if (crate::map::unsupported_repeating(old) || crate::map::unsupported_repeating(new))
+            && old.params != new.params
+        {
+            return Err(crate::error::SlxError::Unsupported(format!(
+                "cannot change unsupported Repeating Sequence parameters of '{}'",
+                new.name
+            )));
+        }
         for (key, value) in &new.params {
             if key.starts_with("__") {
                 continue;
@@ -348,6 +401,28 @@ fn patch_system(
         .iter()
         .position(|n| matches!(n, XmlNode::Element(e) if e.name == "Line"))
         .unwrap_or(xml.children.len());
+    if new.iter().any(|(id, b)| {
+        !old.contains_key(id)
+            && (sim_core::library::selector_has_nested_xml(b)
+                || b.system
+                    .as_ref()
+                    .is_some_and(crate::map::contains_nested_selector))
+    }) {
+        return Err(crate::error::SlxError::Unsupported(
+            "cannot copy unsupported nested Selector XML into a new block".into(),
+        ));
+    }
+    if new.iter().any(|(id, b)| {
+        !old.contains_key(id)
+            && (crate::map::unsupported_repeating(b)
+                || b.system
+                    .as_ref()
+                    .is_some_and(crate::map::contains_unsupported_repeating))
+    }) {
+        return Err(crate::error::SlxError::Unsupported(
+            "cannot copy unsupported Repeating Sequence XML".into(),
+        ));
+    }
     let additions: Vec<_> = new
         .iter()
         .filter(|(id, _)| !old.contains_key(id))
