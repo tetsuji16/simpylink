@@ -942,6 +942,33 @@ impl Reader<'_> {
                     params.insert(p.name.to_string(), v.clone());
                 }
             }
+            if bt == "Selector" {
+                for (_, alias) in sim_core::library::SELECTOR_PARAM_ALIASES {
+                    if let Some(raw) = ps.get(alias) {
+                        params.insert(alias.into(), raw.clone());
+                    }
+                }
+                // p_map uses the last effective P and text() alone ignores
+                // nested elements; never mistake such content for a plain cell.
+                for key in s.params.iter().map(|p| p.name).chain(
+                    sim_core::library::SELECTOR_PARAM_ALIASES
+                        .iter()
+                        .map(|(_, alias)| *alias),
+                ) {
+                    if b.children_named("P")
+                        .filter(|p| p.attr("Name").as_deref() == Some(key))
+                        .last()
+                        .is_some_and(|p| {
+                            p.children.iter().any(|n| matches!(n, XmlNode::Element(_)))
+                        })
+                    {
+                        params.insert(
+                            format!("{}{key}", sim_core::library::SELECTOR_NESTED_PREFIX),
+                            "true".into(),
+                        );
+                    }
+                }
+            }
         } else {
             if let Some(pc) = b.children_named("PortCounts").next() {
                 let input = pc.attr("in");
@@ -1896,6 +1923,11 @@ pub fn write_slx_bytes(
     model: &Model,
     preserved: Option<&PreservedData>,
 ) -> Result<Vec<u8>, SlxError> {
+    if preserved.is_none() && contains_nested_selector(&model.root) {
+        return Err(SlxError::Unsupported(
+            "cannot write unsupported nested Selector XML without its original SLX package".into(),
+        ));
+    }
     if preserved.is_none() && contains_unsupported_repeating(&model.root) {
         return Err(SlxError::Unsupported(
             "cannot export unsupported Repeating Sequence XML without original package".into(),
@@ -1911,6 +1943,13 @@ pub fn write_slx_bytes(
         model,
         &crate::create::utc_now(),
     ))
+}
+
+pub(crate) fn contains_nested_selector(system: &System) -> bool {
+    system.blocks.iter().any(|block| {
+        sim_core::library::selector_has_nested_xml(block)
+            || block.system.as_ref().is_some_and(contains_nested_selector)
+    })
 }
 
 pub(crate) fn unsupported_repeating(block: &Block) -> bool {

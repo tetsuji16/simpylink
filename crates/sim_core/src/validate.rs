@@ -418,8 +418,29 @@ fn check_system(
             );
             continue;
         };
+        if crate::library::selector_has_nested_xml(b) {
+            out.push(Diagnostic::error(
+                E_UNSUPPORTED_FEATURE,
+                "Selector nested XML parameter content is not supported",
+                loc.clone(),
+            ));
+        }
         for ps in s.params {
-            match b.params.get(ps.name) {
+            let alias_value = (b.block_type == "Selector")
+                .then(|| {
+                    crate::library::SELECTOR_PARAM_ALIASES
+                        .iter()
+                        .find(|(canonical, _)| *canonical == ps.name)
+                        .and_then(|(_, alias)| b.params.get(*alias))
+                        .and_then(|raw| crate::library::selector_single_cell(raw))
+                })
+                .flatten();
+            match b
+                .params
+                .get(ps.name)
+                .map(String::as_str)
+                .or(alias_value.as_deref())
+            {
                 None if b.block_type == "Goto" && ps.name == "TagVisibility" => {}
                 // Older files have no TreatAsAtomicUnit; missing means "off" (#175).
                 None if b.block_type == "SubSystem" && ps.name == "TreatAsAtomicUnit" => {}

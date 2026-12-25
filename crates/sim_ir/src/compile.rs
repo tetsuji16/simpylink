@@ -484,6 +484,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     let cfg = &model.config;
     let mut bps: Vec<f64> = vec![];
     let mut exact_bps = Vec::new();
+    let mut exact_workspace_knots = false;
     let mut pulse_schedules = BTreeMap::new();
     let mut repeating_count = 0usize;
     for sid in &nodes {
@@ -534,6 +535,12 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             }
             IrBlockKind::Step { time, .. } => add(time),
             IrBlockKind::Ramp { start, .. } => add(start),
+            IrBlockKind::FromWorkspace { ref times, .. } => {
+                exact_workspace_knots = true;
+                for &time in times {
+                    add(time);
+                }
+            }
             // Rising and falling edges of each period (#171).
             IrBlockKind::Pulse {
                 period,
@@ -575,9 +582,8 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             _ => {}
         }
     }
-    // Preserve exact source identities for the scheduler. A rounded float
-    // alone cannot distinguish a source knot from a nearby output/rate tick.
-    let precise_breakpoints = if exact_bps.is_empty() {
+    // Preserve exact periodic source edges and workspace knots, including nearby ticks.
+    let precise_breakpoints = if exact_bps.is_empty() && !exact_workspace_knots {
         bps.sort_by(|a, b| a.total_cmp(b));
         bps.dedup_by(|later, kept| (*later - *kept).abs() <= 1e-12);
         Vec::new()
@@ -857,6 +863,7 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::Gain { .. }
             | IrBlockKind::Sum { .. }
             | IrBlockKind::Product { .. }
+            | IrBlockKind::MinMax { .. }
             | IrBlockKind::Bias { .. }
             | IrBlockKind::Abs
             | IrBlockKind::Saturate { .. }
@@ -868,6 +875,7 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::TransportDelay { .. }
             | IrBlockKind::Mux { .. }
             | IrBlockKind::Demux { .. }
+            | IrBlockKind::Selector { .. }
             | IrBlockKind::Scope
             | IrBlockKind::Display
             | IrBlockKind::ToWorkspace { .. }

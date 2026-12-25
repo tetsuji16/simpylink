@@ -27,17 +27,17 @@ fn basic_mvp() {
     let (t, y) = ch("gain_constant", "Scope/1");
     assert_close(&t, &[0.0, 0.5, 1.0], 1e-12);
     assert_close(&y, &[6.0; 3], 1e-12);
-    assert_close(&ch("sum_constants", "Out1").1, &[2.5, 2.5], 1e-12);
+    let (t, y) = ch("sum_constants", "Out1");
+    assert_close(&t, &[0.0, 1.0], 1e-12);
+    assert_close(&y, &[2.5, 2.5], 1e-12);
     let (t, y) = ch("step_gain_scope", "Scope/1");
     assert_close(&t, &[0.0, 0.5, 1.0, 1.5, 2.0], 1e-12);
     assert_close(&y, &[0.0, 0.0, 6.0, 6.0, 6.0], 1e-12);
     let mut m = load_fixture("step_gain_scope");
     set(&mut m, 1, "Time", "0.75");
-    assert_close(
-        &simulate_model(&m).unwrap().channels[0].values,
-        &[0.0, 0.0, 6.0, 6.0, 6.0],
-        1e-12,
-    );
+    let r = simulate_model(&m).unwrap();
+    assert_close(&r.time, &[0.0, 0.5, 1.0, 1.5, 2.0], 1e-12);
+    assert_close(&r.channels[0].values, &[0.0, 0.0, 6.0, 6.0, 6.0], 1e-12);
     let mut m = load_fixture("step_gain_scope");
     m.config.output_step = 0.3;
     let r = simulate_model(&m).unwrap();
@@ -54,7 +54,13 @@ fn basic_mvp() {
     );
     let mut m = load_fixture("step_gain_scope");
     set(&mut m, 2, "Gain", "K");
-    assert!(simulate_model(&m).unwrap_err().contains("E_INVALID_PARAM"));
+    let error = simulate_model(&m).unwrap_err();
+    assert!(
+        error.contains("E_INVALID_PARAM")
+            && error.contains("parameter 'Gain'")
+            && error.contains("unknown identifier 'K'"),
+        "{error}"
+    );
 }
 
 #[test]
