@@ -305,9 +305,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     // states (sid order)
     let mut cont = BTreeMap::new();
     let mut disc = BTreeMap::new();
-    let (mut co, mut dof) = (0usize, 0usize);
+    let mut held = BTreeMap::new();
+    let (mut co, mut dof, mut hof) = (0usize, 0usize, 0usize);
     for sid in &nodes {
-        let (Some((l, _)), Some(st)) = (lowered.get(sid), resolved.get(sid)) else {
+        let (Some((l, fb)), Some(st)) = (lowered.get(sid), resolved.get(sid)) else {
             diags.push(internal(format!(
                 "block {sid:?} has no lowered form or sample time"
             )));
@@ -337,6 +338,33 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             disc.insert(*sid, dof..dof + nd);
             dof += nd;
         }
+        if k.has_held_output() {
+            if let (
+                IrBlockKind::DiscreteTransferFcn { d, .. },
+                SampleTime::Discrete { period, offset },
+            ) = (k, st)
+            {
+                if *d != 0.0
+                    && !crate::decimal::is_sample_hit(model.config.start_time, *period, *offset)
+                {
+                    diags.push(Diagnostic::error(
+                        E_UNSUPPORTED_FEATURE,
+                        "Discrete Transfer Fcn with direct feedthrough requires an initial sample hit (pre-hit output is not supported)",
+                        Location::block(&fb.path, *sid),
+                    ));
+                    return fail(diags);
+                }
+            }
+            let width = block_width.get(sid).copied().unwrap_or(1);
+            held.insert(*sid, hof..hof + width);
+            hof += width;
+        }
+    }
+    // Preserve the original mathematical state indices and public count.
+    // Held outputs are cache slots after every recurrence range.
+    for range in held.values_mut() {
+        range.start += dof;
+        range.end += dof;
     }
     // fixed-step solvers (#99): decide h and validate it against the rates
     let mut fixed_step: Option<f64> = None;
@@ -472,6 +500,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             sample_time: st,
             cont_state: cont.get(sid).cloned(),
             disc_state: disc.get(sid).cloned(),
+            held_output: held.get(sid).cloned(),
             rate_index: if disc.contains_key(sid) {
                 rate_index(&rates, st)
             } else {
@@ -726,6 +755,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         signals,
         num_cont_states: co,
         num_disc_states: dof,
+        num_held_outputs: hof,
         discrete_rates: rates,
         breakpoints: bps,
         precise_breakpoints,

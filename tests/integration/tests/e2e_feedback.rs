@@ -29,12 +29,17 @@ fn pi_loop() {
     assert_close(&r.channels[0].values, &exact, 1e-5);
 }
 
-/// §H: hybrid_zoh_loop: [0, 0.5, 0.75, 0.875, 0.9375] (許容誤差 1e-7)
+/// The fixture contains UnitDelay, so x[n+1] = x[n] + .5*(1-x[n-1]),
+/// with x[-1]=x[0]=0. The old no-delay recurrence was not a Unit Delay.
 #[test]
 fn hybrid_zoh_loop() {
     let r = simulate_fixture("hybrid_zoh_loop");
+    assert_close(&r.channels[0].values, &[0.0, 0.5, 1.0, 1.25, 1.25], 1e-7);
+    // Actual Zero-Order Hold gives the different no-delay recurrence.
+    let mut m = load_fixture("hybrid_zoh_loop");
+    retype(&mut m, 4, "ZeroOrderHold", &[("SampleTime", "0.5")]);
     assert_close(
-        &r.channels[0].values,
+        &simulate_model(&m).unwrap().channels[0].values,
         &[0.0, 0.5, 0.75, 0.875, 0.9375],
         1e-7,
     );

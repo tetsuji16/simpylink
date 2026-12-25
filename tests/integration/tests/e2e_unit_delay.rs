@@ -38,7 +38,8 @@ fn unit_delay_holds_the_previous_sample() {
     assert_close(&r.time, &[0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0], 1e-12);
     assert_close(
         &r.channels[0].values,
-        &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+        // First sampling period and the entire interval after t=1 hold the old output.
+        &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
         1e-12,
     );
 }
@@ -80,5 +81,6 @@ fn fixed_discrete_solver_uses_same_canonical_large_period_and_step() {
         r.time,
         vec![0.0, h, 540647228831621.26, 810_970_843_247_431.9, 1e15]
     );
-    assert_close(&r.channels[0].values, &[0.0, 1.0, 2.0, 3.0, 4.0], 0.0);
+    // The final stop is not a sample hit; retain the previously exposed 3.
+    assert_close(&r.channels[0].values, &[0.0, 1.0, 2.0, 3.0, 3.0], 0.0);
 }

@@ -14,7 +14,7 @@
 | 信号 | 出力ポート1つが出す値。M2〜M5 では **スカラー float64 のみ**（ベクトルは #92） |
 | 直達（Direct Feedthrough, DF） | 入力ポートの値が同時刻の出力計算に必要なこと |
 | 連続状態 x | ODE ソルバーが積分する状態ベクトル（全ブロック分を連結） |
-| 離散状態 d | サンプルヒット時にのみ更新される状態ベクトル |
+| 離散状態 d | 離散再帰状態と、直近の自身のヒットで確定した保持出力の格納ベクトル。サンプルヒット時にのみ更新（#327） |
 | 主要時刻 (major time point) | 出力時刻・ブレークポイント・離散サンプルヒット・停止時刻の和集合 |
 | 実行順 (sorted order) | 出力計算の順番。DF 依存のトポロジカル順 |
 
@@ -33,8 +33,8 @@
 | Integrator | y = x；dx/dt = u1；x(0)=InitialCondition | – | 1 | 0 | 連続 | #71 |
 | TransferFcn | 可制御正準形 (A,B,C,D)、y = Cx + D·u1 | D≠0 のとき○ | n | 0 | 連続 | #73 |
 | StateSpace | y = Cx + D·u1、dx/dt = Ax + B·u1 | D≠0 のとき○ | n | 0 | 連続 | #74 |
-| UnitDelay | y = d；ヒット時 d ← u1 | – | 0 | 1 | 継承→解決必須 | #75 |
-| DiscreteIntegrator | 前進 Euler：y = d；ヒット時 d ← d + gainval·Ts·u1 | – | 0 | 1 | 離散（"1"） | #76 |
+| UnitDelay | 自身のヒットで y = d（更新前）、d ← u1；非ヒットでは直近の y を保持 | – | 0 | 1 再帰 + 1 保持 | 継承→解決必須 | #75 |
+| DiscreteIntegrator | 前進 Euler：自身のヒットで y = d（更新前）、d ← d + gainval·Ts·u1；非ヒットでは直近の y を保持 | – | 0 | 1 再帰 + 1 保持 | 離散（"1"） | #76 |
 | PIDController | 並列形：y = P·u + xi + D·N·(u − w)；dxi/dt = I·u；dw/dt = N·(u − w) | P≠0 または D≠0 のとき○（P = D = 0 の積分のみは直達なし。Simulink での扱いは未検証、#205） | 2 | 0 | 連続 | #77 |
 | Sin（Sine Wave） | y = Amplitude·sin(Frequency·t + Phase) + Bias | – | 0 | 0 | 連続 | #80 |
 | Clock | y = t | – | 0 | 0 | 連続 | #80 |
@@ -72,6 +72,15 @@
 2. `is_output` なら `t_i` と `log_values(y)` を記録
 3. `hits` が空でなければ `d = update_discrete_states(t_i, x, d, y, hits)`
 4. 次の点があり連続状態数 > 0 なら、`solve_ivp(f, (t_i, t_{i+1}), x)` で積分して `x` を更新。積分中 `d` は固定、`f(t, x) = compute_derivatives(t, x, d, t_seg=t_i)`
+
+### 4.2.1 離散出力保持と再帰状態の分離（#327）
+UnitDelay、前進 Euler の DiscreteIntegrator、Delay（長さ > 0）、状態を持つ DiscreteTransferFcn は、自身のレートのサンプルヒットでのみ次の出力を計算する。ヒット時の出力には更新前の再帰状態と（直達がある場合）その時刻の入力を使用し、同じ出力スナップショットから次の再帰状態と保持出力を同時に更新する。自身のレート以外のヒット、ログ出力だけの時刻、連続積分およびゼロクロッシングの中間段では保持出力だけを読む。ログのために実行頻度が上がっても離散出力は早送りしない。
+
+初期保持出力は UnitDelay/DiscreteIntegrator/Delay の初期値（ベクトルも要素ごと）、状態を持つ DiscreteTransferFcn は C·x0。直達項 D ≠ 0 の DiscreteTransferFcn は開始時刻が厳密な自身のサンプルヒットの場合のみサポートする（初回ヒット前の入力を使う出力の R2026b 実機仕様は未検証のため診断する）。D = 0 は初回ヒット前でも C·x0 を保持する。ZOH、Delay 長さ 0 等の状態を持たない既存パスは変更しない。
+
+IR の `disc_state` は再帰状態の範囲、`held_output` は直近のヒット出力の範囲。再帰状態の既存インデックスを保持し、保持出力は全再帰状態の後に追加する。IR の `num_disc_states`、MCP の `discrete_states`、生成コードの `NUM_DISC_STATES` は数学的な状態数のまま。生成コードの `D0` は両方の格納領域を含み、保持出力を持つモデルには `NUM_DISC_STORAGE`（格納スロット総数）を追加する。外部から生成コードを評価する場合も `D0` から初期化し、ヒット出力を評価してから `update_discrete_states` を行い、その更新結果を中間段に渡す。ベクトル出力はヒット・非ヒットともコピーを返し、外部の変更は状態に波及しない。
+
+出典: [Unit Delay](https://www.mathworks.com/help/simulink/slref/unitdelay.html)、[Types of Sample Time](https://www.mathworks.com/help/simulink/ug/types-of-sample-time.html)、[Discrete-Time Integrator](https://www.mathworks.com/help/simulink/slref/discretetimeintegrator.html)、[Delay](https://www.mathworks.com/help/simulink/slref/delay.html)、[Discrete Transfer Fcn](https://www.mathworks.com/help/simulink/slref/discretetransferfcn.html)。R2026b のネイティブ実機一致は未測定。
 
 ### 4.3 区間左端評価規則（t_seg）
 区分定数の時間関数（Step）は **`t_seg` で評価** する。主要時刻では `t_seg = t`、積分区間 (t_i, t_{i+1}) 内では `t_seg = t_i`。ブレークポイントが主要時刻に含まれるため、Step の値は各積分区間内で一定となり、ソルバーが不連続をまたがない。SineWave / Clock は **t で評価**（滑らかな関数）。
@@ -133,6 +142,7 @@ pub struct SimIr {
     pub signals: Vec<IrSignal>,      // SignalId 順
     pub num_cont_states: usize,
     pub num_disc_states: usize,
+    pub num_held_outputs: usize,
     pub discrete_rates: Vec<(f64, f64)>,
     pub breakpoints: Vec<f64>,
     pub precise_breakpoints: Vec<String>, // Pulse のエッジ同一性を保つ正確な10進時刻
@@ -155,6 +165,7 @@ pub struct IrBlock {
     pub sample_time: SampleTime,
     pub cont_state: Option<std::ops::Range<usize>>,
     pub disc_state: Option<std::ops::Range<usize>>,
+    pub held_output: Option<std::ops::Range<usize>>,
     pub rate_index: Option<usize>,    // Discrete のとき DISCRETE_RATES の番号
 }
 #[derive(Debug, Clone, PartialEq)]
