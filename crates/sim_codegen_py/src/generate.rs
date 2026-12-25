@@ -180,6 +180,22 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
                 items.push(("X0", py_vector(x0)?));
             }
         }
+        IrBlockKind::FromWorkspace {
+            times,
+            values,
+            hold_final,
+        } => {
+            items.push(("TIMES", py_list(times)?));
+            items.push(("VALUES", py_list(values)?));
+            items.push((
+                "HOLD_FINAL",
+                if *hold_final {
+                    "True".into()
+                } else {
+                    "False".into()
+                },
+            ));
+        }
         IrBlockKind::Lookup1D { bp, table, .. } => {
             items.push(("BP", py_list(bp)?));
             items.push(("TABLE", py_list(table)?));
@@ -564,6 +580,43 @@ def _lookup1d(u, bp, table, interp, extrap):
         return table[i] if u == bp[i] else table[i + 1]
     return table[i] + (u - bp[i]) * (table[i + 1] - table[i]) / (bp[i + 1] - bp[i])"#;
 
+/// Continuous finite scalar From Workspace table, emitted only when used.
+const FROM_WORKSPACE_HELPER: &str = r#"from bisect import bisect_right
+from fractions import Fraction
+from functools import lru_cache
+
+
+@lru_cache(maxsize=4096)
+def _from_workspace_affine(t0, t1, y0, y1):
+    """Cache exact affine coefficients of a binary64 sample segment."""
+    start = Fraction(t0)
+    first = Fraction(y0)
+    slope = (Fraction(y1) - first) / (Fraction(t1) - start)
+    return slope, first - slope * start
+
+
+def _from_workspace(t, times, values, hold_final, block):
+    """Linear interpolation and endpoint extrapolation of numeric data."""
+    t = float(t)
+    if not math.isfinite(t):
+        raise SimulationError(f"From Workspace {block}: non-finite time")
+    if t >= times[-1] and (hold_final or t == times[-1]):
+        return values[-1]
+    i = min(max(bisect_right(times, t) - 1, 0), len(times) - 2)
+    if t == times[i] or values[i] == values[i + 1]:
+        return values[i]
+    # Independent rounded weights lose near-endpoint and subnormal values.
+    # Compute the affine expression on exact binary64 rationals and round
+    # once. Cache only scalar segment coefficients, with a bounded size.
+    slope, intercept = _from_workspace_affine(times[i], times[i + 1], values[i], values[i + 1])
+    try:
+        out = float(slope * Fraction(t) + intercept)
+    except OverflowError:
+        raise SimulationError(f"From Workspace {block}: result outside finite double range") from None
+    if not math.isfinite(out):
+        raise SimulationError(f"From Workspace {block}: result outside finite double range")
+    return out"#;
+
 fn period(b: &IrBlock) -> R<String> {
     match b.sample_time {
         sim_ir::SampleTime::Discrete { period, .. } => py_float(period),
@@ -573,6 +626,20 @@ fn period(b: &IrBlock) -> R<String> {
 
 /// Builds a block's Python output expression, or none for blocks without outputs.
 fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
+    if let IrBlockKind::Selector { indices, .. } = &b.kind {
+        let input = c.u(b, 0);
+        let expr = match indices.as_slice() {
+            [index] => format!("float(np.atleast_1d({input})[{index}])"),
+            [] => {
+                return Err(CodegenError::Internal(format!(
+                    "Selector '{}' has no indices",
+                    b.name
+                )))
+            }
+            _ => format!("np.atleast_1d({input})[{indices:?}]"),
+        };
+        return Ok(Some(expr));
+    }
     if let IrBlockKind::Mux { widths } = &b.kind {
         return Ok(Some(mux_expr(c, b, widths)));
     }
@@ -740,6 +807,10 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
             format!("{vb}_AMPLITUDE * math.sin({vb}_FREQUENCY * t + {vb}_PHASE) + {vb}_BIAS")
         }
         IrBlockKind::Clock => "t".into(),
+        IrBlockKind::FromWorkspace { .. } => format!(
+            "_from_workspace(t, {vb}_TIMES, {vb}_VALUES, {vb}_HOLD_FINAL, {})",
+            py_str(&format!("{} (SID {})", b.name, b.sid.0))
+        ),
         // Piecewise in time: evaluated at the interval start like Step (#171).
         IrBlockKind::Pulse { .. } => format!(
             "{vb}_AMPLITUDE if _pulse_high(t_seg, {vb}_DELAY, {vb}_PERIOD, {vb}_WIDTH_PERCENT, {vb}_INITIAL_HIGH, {vb}_TRANSITIONS) else 0.0"
@@ -809,7 +880,8 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         IrBlockKind::ConstantVector { .. }
         | IrBlockKind::GainVector { .. }
         | IrBlockKind::Mux { .. }
-        | IrBlockKind::Demux { .. } => {
+        | IrBlockKind::Demux { .. }
+        | IrBlockKind::Selector { .. } => {
             return Err(CodegenError::UnsupportedBlock {
                 name: b.name.clone(),
                 block_type: b.block_type.clone(),
@@ -1207,6 +1279,17 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         .any(|b| matches!(b.kind, IrBlockKind::Lookup1D { .. }))
     {
         for line in LOOKUP1D_HELPER.lines() {
+            w.line(line);
+        }
+        w.blank();
+        w.blank();
+    }
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, IrBlockKind::FromWorkspace { .. }))
+    {
+        for line in FROM_WORKSPACE_HELPER.lines() {
             w.line(line);
         }
         w.blank();
