@@ -339,6 +339,30 @@ fn initial_entries(b: &IrBlock, vb: &str) -> Vec<String> {
     }
 }
 
+/// MinMax of one vector is a scalar reduction; with multiple inputs it is
+/// element-wise, with scalar expansion. fmin/fmax ignore NaN unless every
+/// corresponding input is NaN (MathWorks MinMax, R2026b).
+fn minmax_expr(c: &Ctx, b: &IrBlock, is_max: bool, inputs: u32) -> String {
+    let op = if is_max { "fmax" } else { "fmin" };
+    let expr = if inputs <= 1 {
+        if c.in_w(b, 0) <= 1 {
+            return c.u(b, 0);
+        }
+        format!("np.{op}.reduce({})", c.u(b, 0))
+    } else {
+        let args: Vec<String> = (0..inputs as usize).map(|i| c.u(b, i)).collect();
+        format!(
+            "np.{op}.reduce(np.broadcast_arrays({}), axis=0)",
+            args.join(", ")
+        )
+    };
+    if b.width <= 1 {
+        format!("float({expr})")
+    } else {
+        expr
+    }
+}
+
 /// Output expression for a block with vector signals (#162), or none when the
 /// scalar expression already works element-wise through NumPy broadcasting.
 fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
@@ -370,6 +394,7 @@ fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         }
         IrBlockKind::Sum { .. } | IrBlockKind::Product { .. } => None,
         IrBlockKind::Abs => Some(format!("np.abs({})", c.u(b, 0))),
+        IrBlockKind::MinMax { is_max, inputs } => Some(minmax_expr(c, b, *is_max, *inputs)),
         IrBlockKind::Saturate { .. } => Some(format!(
             "np.clip({}, {vb}_LOWER_LIMIT, {vb}_UPPER_LIMIT)",
             c.u(b, 0)
@@ -695,16 +720,7 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
                 SqrtOp::RSqrt => format!("1.0 / math.sqrt({u})"),
             }
         }
-        IrBlockKind::MinMax { is_max, inputs } => {
-            let f = if *is_max { "max" } else { "min" };
-            if *inputs <= 1 {
-                // A single scalar input is its own minimum and maximum.
-                c.u(b, 0)
-            } else {
-                let args: Vec<String> = (0..*inputs as usize).map(|i| c.u(b, i)).collect();
-                format!("{f}({})", args.join(", "))
-            }
-        }
+        IrBlockKind::MinMax { is_max, inputs } => minmax_expr(c, b, *is_max, *inputs),
         IrBlockKind::Relay { .. } => format!(
             "{vb}_ON_OUTPUT if {}[0] else {vb}_OFF_OUTPUT",
             relay_mode(c, b)
