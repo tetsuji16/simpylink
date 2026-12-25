@@ -173,3 +173,329 @@ fn unknown_operators_are_rejected() {
         err.diagnostics
     );
 }
+
+fn constant_through_sqrt(value: &str, operator: &str) -> Model {
+    let mut m = constant_through_math(value, operator);
+    m.root.blocks[1].block_type = "Sqrt".into();
+    m
+}
+
+fn assert_sqrt_values(m: &Model, expected: &[f64]) {
+    let ir = sim_ir::compile(m)
+        .unwrap_or_else(|f| panic!("{:?}", f.diagnostics))
+        .ir;
+    let block = ir.blocks.iter().find(|b| b.sid == BlockId(2)).unwrap();
+    assert_eq!(block.width, expected.len());
+    let results = simulate_model(m).unwrap();
+    assert_eq!(results.time, vec![0.0, 0.5]);
+    assert_eq!(results.channels.len(), expected.len());
+    for (channel, &want) in results.channels.iter().zip(expected) {
+        assert_eq!(channel.values.len(), 2);
+        for &actual in &channel.values {
+            if want.is_nan() {
+                assert!(actual.is_nan(), "{}: {actual}", channel.name);
+            } else {
+                assert_eq!(actual.to_bits(), want.to_bits(), "{}", channel.name);
+            }
+        }
+    }
+}
+
+#[test]
+fn sqrt_real_vector_preserves_shape_and_element_order() {
+    for (operator, input, expected) in [
+        ("sqrt", "[0 1 4 9]", vec![0.0, 1.0, 2.0, 3.0]),
+        (
+            "signedSqrt",
+            "[-9 -4 0 4 9]",
+            vec![-3.0, -2.0, 0.0, 2.0, 3.0],
+        ),
+        ("rSqrt", "[1 4 16]", vec![1.0, 0.5, 0.25]),
+    ] {
+        assert_sqrt_values(&constant_through_sqrt(input, operator), &expected);
+    }
+}
+
+#[test]
+fn sqrt_real_negative_scalar_yields_nan_not_python_exception() {
+    assert_sqrt_values(&constant_through_sqrt("-4", "sqrt"), &[f64::NAN]);
+}
+
+#[test]
+fn reciprocal_sqrt_scalar_zero_yields_infinity_not_python_exception() {
+    assert_sqrt_values(&constant_through_sqrt("0", "rSqrt"), &[f64::INFINITY]);
+}
+
+#[test]
+fn sqrt_real_ieee_boundaries_and_nan_propagation() {
+    for (operator, expected) in [
+        (
+            "sqrt",
+            vec![f64::NAN, f64::NAN, -0.0, 0.0, 2.0, f64::INFINITY],
+        ),
+        (
+            "signedSqrt",
+            vec![f64::NEG_INFINITY, -2.0, -0.0, 0.0, 2.0, f64::INFINITY],
+        ),
+        (
+            "rSqrt",
+            vec![
+                f64::NAN,
+                f64::NAN,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                0.5,
+                0.0,
+            ],
+        ),
+    ] {
+        // Exact IEEE arithmetic, including the existing signed-zero behavior
+        // for signedSqrt; native Simulink signed-zero behavior is not measured.
+        assert_sqrt_values(
+            &constant_through_sqrt("[-inf -4 -0 0 4 inf]", operator),
+            &expected,
+        );
+        for (input, want) in [
+            ("-inf", expected[0]),
+            ("-0", expected[2]),
+            ("inf", expected[5]),
+        ] {
+            assert_sqrt_values(&constant_through_sqrt(input, operator), &[want]);
+        }
+        // NaN is produced by a real upstream Sqrt, not an unsupported NaN
+        // parameter expression. Then execute the selected Sqrt mode on it.
+        let mut m = constant_through_sqrt("-1", "sqrt");
+        let mut b = new_block(&m.root, "Sqrt", BlockId(4), Point::new(0.0, 0.0)).unwrap();
+        b.params.insert("Operator".into(), operator.into());
+        m.root.blocks.push(b);
+        m.root.lines[1] = line(2, 2, 4);
+        m.root.lines.push(line(3, 4, 3));
+        assert_sqrt_values(&m, &[f64::NAN]);
+    }
+}
+
+#[test]
+fn sqrt_explicit_unsupported_numeric_settings_are_diagnosed() {
+    use sim_core::diag::codes::E_UNSUPPORTED_FEATURE;
+    for (operator, key, value) in [
+        ("sqrt", "OutputSignalType", "complex"),
+        ("signedSqrt", "OutputSignalType", "complex"),
+        ("rSqrt", "OutputSignalType", "complex"),
+        ("sqrt", "SqrtAlgorithmType", "Lookup"),
+        ("sqrt", "SqrtAlgorithmType", "Unknown"),
+        ("rSqrt", "RsqrtAlgorithmType", "Unknown"),
+        ("rSqrt", "RSqrtAlgorithmType", "Newton-Raphson"),
+        ("sqrt", "IntermediateResultsDataTypeStr", "single"),
+        (
+            "sqrt",
+            "IntermediateResultsDataTypeStr",
+            "Inherit: Inherit from input",
+        ),
+        (
+            "rSqrt",
+            "IntermediateResultsDataTypeStr",
+            "Inherit: Inherit from output",
+        ),
+        ("sqrt", "OutDataTypeStr", "fixdt(1,16,2^0,0)"),
+        ("sqrt", "OutDataTypeStr", "single"),
+        ("sqrt", "OutMin", "-10"),
+        ("sqrt", "OutMax", "10"),
+    ] {
+        let mut m = constant_through_sqrt("4", operator);
+        set(&mut m, 2, key, value);
+        let failure = sim_ir::compile(&m).unwrap_err();
+        assert!(
+            failure
+                .diagnostics
+                .iter()
+                .any(|d| d.code == E_UNSUPPORTED_FEATURE
+                    && d.message.contains(key)
+                    && d.location.block == Some(BlockId(2))),
+            "{:?}",
+            failure.diagnostics
+        );
+    }
+    // Algorithm settings inactive for the selected operation have no effect.
+    let mut m = constant_through_sqrt("4", "sqrt");
+    set(&mut m, 2, "OutputSignalType", "real");
+    set(&mut m, 2, "OutDataTypeStr", "double");
+    set(&mut m, 2, "SqrtAlgorithmType", "Exact");
+    set(&mut m, 2, "RSqrtAlgorithmType", "Newton-Raphson");
+    assert_sqrt_values(&m, &[2.0]);
+}
+
+#[test]
+fn sqrt_slx_preserves_both_reciprocal_algorithm_spellings_before_compile() {
+    use sim_core::diag::codes::E_UNSUPPORTED_FEATURE;
+    for settings in [
+        vec![("RsqrtAlgorithmType", "Newton-Raphson")],
+        vec![("RSqrtAlgorithmType", "Newton-Raphson")],
+        vec![
+            ("RSqrtAlgorithmType", "Exact"),
+            ("RsqrtAlgorithmType", "Newton-Raphson"),
+        ],
+        vec![
+            ("RSqrtAlgorithmType", "Newton-Raphson"),
+            ("RsqrtAlgorithmType", "Exact"),
+        ],
+    ] {
+        let mut m = constant_through_sqrt("4", "rSqrt");
+        for (key, value) in &settings {
+            set(&mut m, 2, key, value);
+        }
+        let bytes = sim_slx::write_slx_bytes(&m, None).unwrap();
+        let imported = sim_slx::read_slx_bytes(&bytes, "sqrt").unwrap();
+        for preserved in [Some(&imported.preserved), None] {
+            let bytes = sim_slx::write_slx_bytes(&imported.model, preserved).unwrap();
+            let reopened = sim_slx::read_slx_bytes(&bytes, "sqrt").unwrap();
+            let b = reopened.model.root.block(BlockId(2)).unwrap();
+            for (key, value) in &settings {
+                assert_eq!(
+                    b.params.get(*key).map(String::as_str),
+                    Some(*value),
+                    "{key}"
+                );
+            }
+            let failure = sim_ir::compile(&reopened.model).unwrap_err();
+            assert!(
+                failure
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == E_UNSUPPORTED_FEATURE
+                        && d.message.contains("Newton-Raphson")
+                        && d.location.block == Some(BlockId(2))),
+                "{:?}",
+                failure.diagnostics
+            );
+        }
+    }
+}
+
+fn ramp_through_sqrt(sample_time: Option<&str>) -> Model {
+    let mut m = constant_through_sqrt("0", "sqrt");
+    m.root.blocks[0] =
+        new_block(&System::default(), "Ramp", BlockId(1), Point::new(0.0, 0.0)).unwrap();
+    m.config.stop_time = 0.5;
+    m.config.output_step = 0.25;
+    if let Some(value) = sample_time {
+        set(&mut m, 2, "SampleTime", value);
+    }
+    m
+}
+
+#[test]
+fn sqrt_explicit_sampling_without_output_hold_is_rejected() {
+    use sim_core::diag::codes::E_UNSUPPORTED_FEATURE;
+    for value in ["0.5", "[0.5, 0.125]", "inf"] {
+        let m = ramp_through_sqrt(Some(value));
+        let assert_rejected = |model: &Model| {
+            let failure = sim_ir::compile(model).unwrap_err();
+            assert!(
+                failure
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.code == E_UNSUPPORTED_FEATURE
+                        && d.message.contains("SampleTime")
+                        && d.location.block == Some(BlockId(2))),
+                "{value}: {:?}",
+                failure.diagnostics
+            );
+        };
+        assert_rejected(&m);
+        let bytes = sim_slx::write_slx_bytes(&m, None).unwrap();
+        let imported = sim_slx::read_slx_bytes(&bytes, "sqrt_sample_time").unwrap();
+        for preserved in [Some(&imported.preserved), None] {
+            let bytes = sim_slx::write_slx_bytes(&imported.model, preserved).unwrap();
+            let reopened = sim_slx::read_slx_bytes(&bytes, "sqrt_sample_time").unwrap();
+            assert_eq!(
+                reopened
+                    .model
+                    .root
+                    .block(BlockId(2))
+                    .unwrap()
+                    .params
+                    .get("SampleTime")
+                    .map(String::as_str),
+                Some(value)
+            );
+            assert_rejected(&reopened.model);
+        }
+    }
+}
+
+#[test]
+fn sqrt_inherited_and_continuous_sampling_preserve_changing_waveform() {
+    for value in [None, Some("-1"), Some("0")] {
+        let m = ramp_through_sqrt(value);
+        let assert_waveform = |model: &Model| {
+            let result = simulate_model(model).unwrap();
+            assert_eq!(result.time, vec![0., 0.25, 0.5]);
+            assert_eq!(result.channels.len(), 1);
+            assert_close(
+                &result.channels[0].values,
+                &[0., 0.5, 0.5_f64.sqrt()],
+                1e-12,
+            );
+        };
+        assert_waveform(&m);
+        let bytes = sim_slx::write_slx_bytes(&m, None).unwrap();
+        let mut imported = sim_slx::read_slx_bytes(&bytes, "sqrt_sample_time")
+            .unwrap()
+            .model;
+        assert_eq!(
+            imported
+                .root
+                .block(BlockId(2))
+                .unwrap()
+                .params
+                .get("SampleTime")
+                .map(String::as_str),
+            value
+        );
+        // Time grid is a separate SLX config contract; set the same observed grid.
+        imported.config.stop_time = m.config.stop_time;
+        imported.config.output_step = m.config.output_step;
+        assert_waveform(&imported);
+    }
+}
+
+#[test]
+fn sqrt_rejects_matrix_inputs_and_accepts_both_exact_aliases() {
+    use sim_core::diag::codes::E_UNSUPPORTED_FEATURE;
+    let m = constant_through_sqrt("[1 4; 9 16]", "sqrt");
+    let assert_matrix_rejected = |model: &Model| {
+        let failure = sim_ir::compile(model).unwrap_err();
+        assert!(
+            failure
+                .diagnostics
+                .iter()
+                .any(|d| d.code == E_UNSUPPORTED_FEATURE && d.message.contains("matrix signals")),
+            "{:?}",
+            failure.diagnostics
+        );
+    };
+    assert_matrix_rejected(&m);
+    let bytes = sim_slx::write_slx_bytes(&m, None).unwrap();
+    let imported = sim_slx::read_slx_bytes(&bytes, "sqrt_matrix").unwrap();
+    assert_matrix_rejected(&imported.model);
+    let mut m = constant_through_sqrt("[1 4 16]", "rSqrt");
+    set(&mut m, 2, "RSqrtAlgorithmType", "Exact");
+    set(&mut m, 2, "RsqrtAlgorithmType", "Exact");
+    let bytes = sim_slx::write_slx_bytes(&m, None).unwrap();
+    let mut imported = sim_slx::read_slx_bytes(&bytes, "sqrt_exact").unwrap().model;
+    imported.config.stop_time = m.config.stop_time;
+    imported.config.output_step = m.config.output_step;
+    for key in ["RSqrtAlgorithmType", "RsqrtAlgorithmType"] {
+        assert_eq!(
+            imported
+                .root
+                .block(BlockId(2))
+                .unwrap()
+                .params
+                .get(key)
+                .map(String::as_str),
+            Some("Exact")
+        );
+    }
+    assert_sqrt_values(&imported, &[1.0, 0.5, 0.25]);
+}
