@@ -213,11 +213,20 @@ pub fn signal_color(i: usize) -> Color32 {
 
 /// "Nice" grid step (1, 2 or 5 × 10^k) giving about `target` divisions of `span`.
 pub fn nice_step(span: f64, target: f64) -> f64 {
-    if !(span.is_finite() && span > 0.0 && target > 0.0) {
+    if !(span.is_finite() && span > 0.0 && target.is_finite() && target > 0.0) {
         return 1.0;
     }
-    let raw = span / target;
+    nice_step_from_raw(span / target)
+}
+
+fn nice_step_from_raw(raw: f64) -> f64 {
+    // A subnormal division can round to zero, or a tiny target can make
+    // the desired step infinite. Return a representable positive spacing.
+    let raw = raw.clamp(f64::from_bits(1), f64::MAX);
     let mag = 10f64.powf(raw.log10().floor());
+    if !mag.is_finite() || mag == 0.0 {
+        return raw;
+    }
     let f = raw / mag;
     let m = if f <= 1.0 {
         1.0
@@ -228,24 +237,55 @@ pub fn nice_step(span: f64, target: f64) -> f64 {
     } else {
         10.0
     };
-    m * mag
+    let step = m * mag;
+    if step.is_finite() && step > 0.0 {
+        step
+    } else {
+        raw
+    }
 }
 
 /// Single-level grid like Simulink's Scope (about `target` divisions).
 fn scope_grid(input: egui_plot::GridInput, target: f64) -> Vec<egui_plot::GridMark> {
     let (lo, hi) = input.bounds;
-    let step = nice_step(hi - lo, target);
-    let first = (lo / step).ceil() as i64;
-    let last = (hi / step).floor() as i64;
-    if last - first > 1000 {
+    if !(lo.is_finite() && hi.is_finite() && lo < hi && target.is_finite() && target > 0.0) {
         return vec![];
     }
-    (first..=last)
-        .map(|k| egui_plot::GridMark {
-            value: k as f64 * step,
-            step_size: step,
-        })
-        .collect()
+    let span = hi - lo;
+    let raw = if span.is_finite() {
+        span / target
+    } else {
+        // Divide first when the two finite bounds have a difference larger
+        // than f64::MAX; the desired spacing may still be representable.
+        hi / target - lo / target
+    };
+    let step = nice_step_from_raw(raw);
+    let first = (lo / step).ceil();
+    let last = (hi / step).floor();
+    let intervals = last - first;
+    const MAX_MARKS: usize = 1000;
+    if !intervals.is_finite() || intervals < 0.0 || intervals >= MAX_MARKS as f64 {
+        return vec![];
+    }
+    let mut marks = Vec::with_capacity(intervals as usize + 1);
+    for offset in 0..=intervals as usize {
+        let value = (first + offset as f64) * step;
+        // Large grid indices may round to the same floating-point value.
+        // Do not emit a duplicate, an overflowed mark, or one outside the axes.
+        if value.is_finite()
+            && lo <= value
+            && value <= hi
+            && marks
+                .last()
+                .is_none_or(|mark: &egui_plot::GridMark| mark.value < value)
+        {
+            marks.push(egui_plot::GridMark {
+                value,
+                step_size: step,
+            });
+        }
+    }
+    marks
 }
 
 /// Mouse mode of the axes (Zoom & Pan section).
@@ -766,5 +806,65 @@ mod tests {
             zoom_bounds(ScopeMode::Pan, [1.0, 0.0], [2.0, 0.5], cur),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod grid_extreme_tests {
+    fn grid(lo: f64, hi: f64, target: f64) -> Vec<egui_plot::GridMark> {
+        super::scope_grid(
+            egui_plot::GridInput {
+                bounds: (lo, hi),
+                base_step_size: 1.0,
+            },
+            target,
+        )
+    }
+    #[test]
+    fn grid_with_huge_finite_bounds_is_bounded() {
+        for (lo, hi) in [
+            (-1e308, 1e308),
+            (-f64::MAX, f64::MAX),
+            (1e308, 1e308_f64.next_up()),
+            (-1e308_f64.next_up(), -1e308),
+            (0.0, f64::from_bits(8)),
+            (-f64::from_bits(8), f64::from_bits(8)),
+            (0.0, 1e-300),
+        ] {
+            let marks = grid(lo, hi, 8.0);
+            assert!(!marks.is_empty(), "no marks for {lo}..{hi}");
+            assert!(marks.len() <= 1000);
+            assert!(
+                marks.iter().all(|m| m.value.is_finite()
+                    && lo <= m.value
+                    && m.value <= hi
+                    && m.step_size.is_finite()
+                    && m.step_size > 0.0),
+                "{lo}..{hi}: {marks:?}"
+            );
+            assert!(marks.windows(2).all(|w| w[0].value < w[1].value));
+        }
+    }
+
+    #[test]
+    fn ordinary_grid_preserves_nice_spacing_and_invalid_ranges_are_empty() {
+        let marks = grid(-2.0, 2.0, 4.0);
+        assert_eq!(
+            marks.iter().map(|m| m.value).collect::<Vec<_>>(),
+            vec![-2.0, -1.0, 0.0, 1.0, 2.0]
+        );
+        assert!(marks.iter().all(|m| m.step_size == 1.0));
+        for (lo, hi, target) in [
+            (1.0, 1.0, 8.0),
+            (2.0, 1.0, 8.0),
+            (f64::NEG_INFINITY, 1.0, 8.0),
+            (0.0, f64::NAN, 8.0),
+            (0.0, 1.0, 0.0),
+            (0.0, 1.0, f64::INFINITY),
+        ] {
+            assert!(grid(lo, hi, target).is_empty());
+        }
+        assert!(grid(0.0, 1.0, 1e300).is_empty());
+        assert!(super::nice_step(f64::from_bits(1), 8.0) > 0.0);
     }
 }
