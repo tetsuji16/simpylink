@@ -17,6 +17,11 @@ impl Matrix {
     pub fn get(&self, r: usize, c: usize) -> f64 {
         self.data[r * self.cols + c]
     }
+    /// A public Matrix can be constructed with inconsistent dimensions.
+    fn has_valid_shape(&self) -> bool {
+        self.rows.checked_mul(self.cols) == Some(self.data.len())
+    }
+
     /// Empty 0x0 matrix.
     pub fn empty() -> Matrix {
         Matrix {
@@ -41,7 +46,7 @@ impl Value {
     pub fn as_scalar(&self) -> Option<f64> {
         match self {
             Value::Scalar(v) => Some(*v),
-            Value::Matrix(m) if m.rows == 1 && m.cols == 1 => Some(m.data[0]),
+            Value::Matrix(m) if m.rows == 1 && m.cols == 1 && m.data.len() == 1 => Some(m.data[0]),
             _ => None,
         }
     }
@@ -223,6 +228,8 @@ struct Parser<'w> {
     i: usize,
     bracket_depth: usize,
     paren_depth: usize,
+    /// Read-only index expression nesting (the MATLAB end keyword is unsupported).
+    index_depth: usize,
     /// Current nesting of `parse_unary`; every recursive cycle passes through it.
     depth: usize,
     /// The expression asks for a non-finite value on purpose: it names `inf`, uses a
@@ -384,10 +391,14 @@ impl Parser<'_> {
             v = match v {
                 Value::Scalar(s) => Value::Scalar(s),
                 Value::Matrix(m) => {
-                    let mut data = vec![0.0; m.rows * m.cols];
-                    for r in 0..m.rows {
-                        for c in 0..m.cols {
-                            data[c * m.rows + r] = m.get(r, c);
+                    // Every primary matrix is validated before use. Do not
+                    // iterate an empty dimension even if the other is huge.
+                    let mut data = vec![0.0; m.data.len()];
+                    if !data.is_empty() {
+                        for r in 0..m.rows {
+                            for c in 0..m.cols {
+                                data[c * m.rows + r] = m.get(r, c);
+                            }
                         }
                     }
                     Value::Matrix(Matrix {
@@ -405,12 +416,23 @@ impl Parser<'_> {
         match t.tok {
             Tok::Num(v) => Ok(Value::Scalar(v)),
             Tok::Ident(ref s) => {
+                if self.index_depth > 0 {
+                    if s == "end" {
+                        return err("the 'end' index keyword is not supported", t.pos);
+                    }
+                    if s == "true" || s == "false" {
+                        return err("logical subscripts are not supported", t.pos);
+                    }
+                }
                 if self.peek().tok == Tok::LParen && !self.is_element_boundary() {
                     if self.ws.get(s).is_some() {
-                        return err("indexing is not supported", t.pos);
+                        return self.parse_index(s, t.pos);
                     }
                     self.parse_function_call(s, t.pos)
                 } else if let Some(v) = self.ws.get(s) {
+                    if matches!(v, Value::Matrix(m) if !m.has_valid_shape()) {
+                        return err(format!("array '{s}' has an invalid matrix shape"), t.pos);
+                    }
                     if !all_finite(v) {
                         self.explicit_nonfinite = true;
                     }
@@ -442,19 +464,38 @@ impl Parser<'_> {
             _ => err("unexpected token", t.pos),
         }
     }
-    fn parse_function_call(&mut self, name: &str, pos: usize) -> Result<Value, ExprError> {
+    /// Parse scalar arguments for a known function or read-only array access.
+    /// The token positions are retained for precise subscript diagnostics.
+    fn parse_scalar_args(
+        &mut self,
+        name: &str,
+        indexing: bool,
+    ) -> Result<Vec<(f64, usize)>, ExprError> {
         self.next(); // consume LParen
         self.paren_depth += 1;
-        let mut args: Vec<f64> = vec![];
+        if indexing {
+            self.index_depth += 1;
+        }
+        let mut args = vec![];
         if self.peek().tok != Tok::RParen {
             loop {
                 let arg_pos = self.peek().pos;
+                if indexing && args.len() == 2 {
+                    return err(
+                        "array indexing expects one or two scalar subscripts",
+                        arg_pos,
+                    );
+                }
                 let val = self.parse_expr()?;
                 let scalar = val.as_scalar().ok_or_else(|| ExprError {
-                    message: format!("function '{name}' expects scalar arguments"),
+                    message: if indexing {
+                        format!("array '{name}' expects scalar subscripts")
+                    } else {
+                        format!("function '{name}' expects scalar arguments")
+                    },
                     pos: arg_pos,
                 })?;
-                args.push(scalar);
+                args.push((scalar, arg_pos));
                 if self.peek().tok == Tok::Comma {
                     self.next();
                     continue;
@@ -467,9 +508,59 @@ impl Parser<'_> {
         }
         self.next(); // consume RParen
         self.paren_depth -= 1;
+        if indexing {
+            self.index_depth -= 1;
+        }
+        Ok(args)
+    }
 
+    fn parse_function_call(&mut self, name: &str, pos: usize) -> Result<Value, ExprError> {
+        let args = self.parse_scalar_args(name, false)?;
         eval_function(name, &args, pos)
     }
+
+    fn parse_index(&mut self, name: &str, pos: usize) -> Result<Value, ExprError> {
+        let args = self.parse_scalar_args(name, true)?;
+        let value = self.ws.get(name).expect("known workspace variable");
+        let (rows, cols, data) = match value {
+            Value::Scalar(s) => (1, 1, std::slice::from_ref(s)),
+            Value::Matrix(m) if m.has_valid_shape() => (m.rows, m.cols, m.data.as_slice()),
+            Value::Matrix(_) => {
+                return err(format!("array '{name}' has an invalid matrix shape"), pos);
+            }
+        };
+        let subscript = |(index, at): (f64, usize), limit: usize| -> Result<usize, ExprError> {
+            if !index.is_finite() || index < 1.0 || index.fract() != 0.0 {
+                return err("subscript must be a positive integer", at);
+            }
+            // Check both before and after casting: a huge f64 cast saturates,
+            // and a dimension converted to f64 may round up.
+            if index > limit as f64 || index >= usize::MAX as f64 {
+                return err(format!("subscript exceeds array bounds ({limit})"), at);
+            }
+            let index = index as usize;
+            if index > limit {
+                return err(format!("subscript exceeds array bounds ({limit})"), at);
+            }
+            Ok(index - 1)
+        };
+        let offset = match args.as_slice() {
+            [linear] => {
+                let k = subscript(*linear, data.len())?;
+                // MATLAB linear indexing traverses columns; internal storage
+                // is row-major. The bounds and shape checks make this safe.
+                (k % rows) * cols + k / rows
+            }
+            [row, col] => subscript(*row, rows)? * cols + subscript(*col, cols)?,
+            _ => return err("array indexing expects one or two scalar subscripts", pos),
+        };
+        let selected = data[offset];
+        if !selected.is_finite() {
+            self.explicit_nonfinite = true;
+        }
+        Ok(Value::Scalar(selected))
+    }
+
     fn parse_matrix(&mut self, open_pos: usize) -> Result<Value, ExprError> {
         let saved_paren = self.paren_depth;
         self.paren_depth = 0;
@@ -532,12 +623,12 @@ const ONE_ARG_FUNCS: &[&str] = &[
 
 const TWO_ARG_FUNCS: &[&str] = &["atan2", "mod", "rem", "min", "max", "hypot", "power"];
 
-fn eval_function(name: &str, args: &[f64], pos: usize) -> Result<Value, ExprError> {
+fn eval_function(name: &str, args: &[(f64, usize)], pos: usize) -> Result<Value, ExprError> {
     if ONE_ARG_FUNCS.contains(&name) {
         if args.len() != 1 {
             return err(format!("function '{name}' expects 1 argument"), pos);
         }
-        let x = args[0];
+        let x = args[0].0;
         let res = match name {
             "sin" => x.sin(),
             "cos" => x.cos(),
@@ -574,7 +665,7 @@ fn eval_function(name: &str, args: &[f64], pos: usize) -> Result<Value, ExprErro
         if args.len() != 2 {
             return err(format!("function '{name}' expects 2 arguments"), pos);
         }
-        let (a, b) = (args[0], args[1]);
+        let (a, b) = (args[0].0, args[1].0);
         let res = match name {
             "atan2" => a.atan2(b),
             "mod" => {
@@ -639,12 +730,23 @@ fn has_nan(v: &Value) -> bool {
 
 /// Identifiers an expression refers to (variables), excluding function names and built-in constants.
 pub fn identifiers(src: &str) -> Result<std::collections::BTreeSet<String>, ExprError> {
+    identifiers_with_known_variables(src, |_| false)
+}
+
+/// In a model definition, a defined variable shadows a function of the same
+/// name. Include indexed reads in the dependency graph even if the variable
+/// has not yet been evaluated.
+pub(crate) fn identifiers_with_known_variables(
+    src: &str,
+    is_variable: impl Fn(&str) -> bool,
+) -> Result<std::collections::BTreeSet<String>, ExprError> {
     let toks = lex(src)?;
     let mut set = std::collections::BTreeSet::new();
     for i in 0..toks.len() {
         if let Tok::Ident(ref name) = toks[i].tok {
-            // Check if next token is LParen (function call)
-            if i + 1 < toks.len() && toks[i + 1].tok == Tok::LParen {
+            // Call-like syntax is a variable dependency when the name is
+            // defined in the workspace, otherwise a function call.
+            if i + 1 < toks.len() && toks[i + 1].tok == Tok::LParen && !is_variable(name) {
                 continue;
             }
             // Check if built-in constant
@@ -676,6 +778,7 @@ pub fn parse_value_in(src: &str, ws: &Workspace) -> Result<Value, ExprError> {
         i: 0,
         bracket_depth: 0,
         paren_depth: 0,
+        index_depth: 0,
         depth: 0,
         explicit_nonfinite: false,
     };
@@ -861,8 +964,12 @@ mod tests {
 
         let mut ws = Workspace::new();
         ws.insert("Kp", Value::Scalar(2.0));
-        let e = parse_value_in("Kp(1)", &ws).unwrap_err();
-        assert!(e.message.contains("indexing is not supported"), "{e:?}");
+        assert_eq!(parse_value_in("Kp(1)", &ws), Ok(Value::Scalar(2.0)));
+        let e = parse_value_in("Kp(2)", &ws).unwrap_err();
+        assert!(
+            e.message.contains("subscript exceeds array bounds"),
+            "{e:?}"
+        );
     }
     #[test]
     fn value_methods() {

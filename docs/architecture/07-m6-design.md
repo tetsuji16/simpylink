@@ -44,7 +44,7 @@
 | 要素ごと演算子 | `.*` `./` `.^` はスカラー同士では `*` `/` `^` と同じ。行列が絡むと従来通り `matrix arithmetic is not supported` |
 | 転置 | 後置 `'`：行列値の転置。スカラーはそのまま |
 | 関数（引数はスカラー、戻りはスカラー） | 1 引数：`sin cos tan asin acos atan sinh cosh tanh exp log log10 log2 sqrt abs sign floor ceil round fix`。2 引数：`atan2 mod rem min max hypot power` |
-| 関数のエラー | 未知の関数 `unknown function 'foo'`、引数の数 `function 'atan2' expects 2 arguments`、行列引数 `function 'sin' expects scalar arguments`、変数の後ろに `(` → `indexing is not supported` |
+| 関数のエラー | 未知の関数 `unknown function 'foo'`、引数の数 `function 'atan2' expects 2 arguments`、行列引数 `function 'sin' expects scalar arguments`、変数の後ろに `(` → 1始まりのスカラー読み取り添字（範囲・整数条件を検証。複数要素やコロン／end／論理添字・添字代入は未対応） |
 | 依存の列挙 | `pub fn identifiers(src: &str) -> Result<BTreeSet<String>, ExprError>`：関数名（直後が `(`）と組込み定数を除いた識別子の集合 |
 
 `mod(a,b)` = MATLAB の mod（`a - floor(a/b)*b`、b=0 なら a）。`rem(a,b)` = `a - fix(a/b)*b`（b=0 なら a）。`round` は 0.5 を 0 から遠ざける方向（MATLAB と同じ。Rust の `f64::round` と同じ）。NaN になる結果は従来通りエラー。
