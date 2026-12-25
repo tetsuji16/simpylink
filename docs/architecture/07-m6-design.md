@@ -178,7 +178,7 @@ pub fn propagate_widths(model: &Model, conn: &Connectivity, lowered: &BTreeMap<B
 - 対象：連続サンプル時間に解決されたブロックのうち、`Saturate`（u−U, u−L）、`Switch`（判定式の左辺−右辺）、`Abs`（u）、`Signum`（u）、`RelationalOperator`（u1−u2）、`MinMax`（2 入力：u1−u2）、`DeadZone`（u−U, u−L）。
 - `SimConfig::zero_crossing: bool`（既定 true、format v2 の項目に追加。false のとき JSON に出す）。Model Settings にチェックボックス。
 - IR：`SimIr::zero_crossings: Vec<IrZeroCrossing { block_sid: BlockId, index: u32 }>`、生成 Python に `NUM_ZERO_CROSSINGS` と `def zero_crossing_signals(t, x, d, t_seg)`（`compute_outputs` を呼び、各 ZC 量のリストを返す）。0 個なら関数は出さず `NUM_ZERO_CROSSINGS = 0` のみ（ランタイム改訂でゴールデンに1行増える）。
-- ランタイム：`NUM_ZERO_CROSSINGS > 0` かつ可変ステップのとき、`solve_ivp(..., events=[g_0, …])`（各 `terminal = True`）。イベントが起きたら、その時刻・状態で区間を打ち切り、そこを新しい主要時刻（出力なし）として処理を続ける（`compute_outputs` → 次区間）。同一時刻での連続イベントは 1e-12 進めて再開（無限ループ防止、1 区間あたり最大 1000 回で `SimulationError`）。
+- ランタイム：`NUM_ZERO_CROSSINGS > 0` かつ可変ステップのとき、`solve_ivp(..., events=[g_0, …])`（各 `terminal = True`）。イベント位置から、その時刻まで左側の端点評価で再積分し、次の表現可能時刻へ右側の端点評価で積分して再開する（`math.nextafter`）。飛ばした時間を状態から欠落させない。イベントが区間終了点ならそこで終了し、同一時刻・繰返しイベントでも1区間あたり最大1000回で `SimulationError`。ゼロに留まる信号は離脱イベントで再有効化し、残り区間の交差監視を続ける。主要時刻のヒット、履歴書き込み、ログ、離散更新は増やさない。絶対時刻に依存したεによる時間飛ばしはしない。SciPyの根位置精度・表現可能な積分刻みの制約は残り、任意の状態依存イベントやネイティブSimulinkとの一致は未検証。
 - モード固定（Simulink の minor step でのモード保持）は **第2段**。第1段は「不連続の時刻を正確に打つ」まで。固定ステップでは使わない（Simulink と同じ）。
 
 ## 5. ブロック拡充・スカラー（#95）
