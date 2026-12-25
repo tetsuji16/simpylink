@@ -601,6 +601,20 @@ fn period(b: &IrBlock) -> R<String> {
 
 /// Builds a block's Python output expression, or none for blocks without outputs.
 fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
+    if let IrBlockKind::Selector { indices, .. } = &b.kind {
+        let input = c.u(b, 0);
+        let expr = match indices.as_slice() {
+            [index] => format!("float(np.atleast_1d({input})[{index}])"),
+            [] => {
+                return Err(CodegenError::Internal(format!(
+                    "Selector '{}' has no indices",
+                    b.name
+                )))
+            }
+            _ => format!("np.atleast_1d({input})[{indices:?}]"),
+        };
+        return Ok(Some(expr));
+    }
     if let IrBlockKind::Mux { widths } = &b.kind {
         return Ok(Some(mux_expr(c, b, widths)));
     }
@@ -850,7 +864,8 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         IrBlockKind::ConstantVector { .. }
         | IrBlockKind::GainVector { .. }
         | IrBlockKind::Mux { .. }
-        | IrBlockKind::Demux { .. } => {
+        | IrBlockKind::Demux { .. }
+        | IrBlockKind::Selector { .. } => {
             return Err(CodegenError::UnsupportedBlock {
                 name: b.name.clone(),
                 block_type: b.block_type.clone(),

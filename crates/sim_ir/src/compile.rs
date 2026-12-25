@@ -840,6 +840,7 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::TransportDelay { .. }
             | IrBlockKind::Mux { .. }
             | IrBlockKind::Demux { .. }
+            | IrBlockKind::Selector { .. }
             | IrBlockKind::Scope
             | IrBlockKind::Display
             | IrBlockKind::ToWorkspace { .. }

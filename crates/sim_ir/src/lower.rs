@@ -123,6 +123,30 @@ impl L<'_> {
     fn text(&self, name: &str) -> Result<&str, Diagnostic> {
         self.raw(name)
     }
+
+    /// Resolve the two documented Selector parameter spellings without
+    /// silently choosing a conflicting or malformed cell representation.
+    fn selector_text(&self, name: &str, alias: &str) -> Result<String, Diagnostic> {
+        let canonical = self.b.params.get(name).map(|s| s.trim());
+        let alternate = self
+            .b
+            .params
+            .get(alias)
+            .map(|raw| {
+                sim_core::library::selector_single_cell(raw).ok_or_else(|| {
+                    self.unsupported(format!("Selector {alias} must be one plain string cell"))
+                })
+            })
+            .transpose()?;
+        match (canonical, alternate) {
+            (Some(a), Some(b)) if a != b => Err(self.unsupported(format!(
+                "conflicting Selector parameters {name} and {alias}"
+            ))),
+            (Some(a), _) => Ok(a.to_owned()),
+            (_, Some(a)) => Ok(a),
+            (None, None) => Err(self.eval_err(name, "parameter is missing")),
+        }
+    }
 }
 
 /// The conversion for an `OutDataTypeStr`, or `None` for a type computed as double
@@ -265,6 +289,69 @@ pub fn lower_block_in(
             (kind, l.st()?)
         }
         "ZeroOrderHold" => (IrBlockKind::ZeroOrderHold, l.st()?),
+        "Selector" => {
+            if sim_core::library::selector_has_nested_xml(block) {
+                return Err(l.unsupported("Selector nested XML parameter content is not supported"));
+            }
+            if l.scalar("NumberOfDimensions")? != 1.0 {
+                return Err(l.unsupported("Selector currently supports one input dimension only"));
+            }
+            if l.st()?.is_some() {
+                return Err(l.unsupported("Selector currently requires inherited SampleTime=-1"));
+            }
+            if l.selector_text("IndexOptions", "IndexOptionArray")? != "Index vector (dialog)" {
+                return Err(l.unsupported("Selector currently supports Index vector (dialog) only"));
+            }
+            let base = match l.text("IndexMode")? {
+                "One-based" => 1,
+                "Zero-based" => 0,
+                other => return Err(l.domain(format!("invalid Selector IndexMode '{other}'"))),
+            };
+            let input_width = match l.scalar("InputPortWidth")? {
+                -1.0 => None,
+                x if x.is_finite() && x.fract() == 0.0 && x >= 1.0 && x <= f64::from(u32::MAX) => {
+                    Some(x as usize)
+                }
+                _ => {
+                    return Err(l.domain("Selector InputPortWidth must be -1 or a positive integer"))
+                }
+            };
+            // Output Size is inactive for Index vector (dialog), but require
+            // a well-formed positive integer and retain it in the document.
+            let size = parse_value_in(&l.selector_text("OutputSizes", "OutputSizeArray")?, ws)
+                .map_err(|e| l.eval_err("OutputSizes", e))?
+                .as_scalar();
+            if !size.is_some_and(|x| {
+                x.is_finite() && x.fract() == 0.0 && x >= 1.0 && x <= f64::from(u32::MAX)
+            }) {
+                return Err(l.domain("Selector OutputSizes must be a positive integer"));
+            }
+            let values = parse_value_in(&l.selector_text("Indices", "IndexParamArray")?, ws)
+                .map_err(|e| l.eval_err("Indices", e))?
+                .as_vector()
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| l.domain("Selector Indices must be a nonempty vector"))?;
+            let mut indices = Vec::with_capacity(values.len());
+            for x in values {
+                if !x.is_finite()
+                    || x.fract() != 0.0
+                    || x < f64::from(base)
+                    || x > f64::from(u32::MAX)
+                {
+                    return Err(l.domain(
+                        "Selector indices must be finite in-range integers for the index mode",
+                    ));
+                }
+                indices.push((x as u32 - base) as usize);
+            }
+            (
+                IrBlockKind::Selector {
+                    indices,
+                    input_width,
+                },
+                None,
+            )
+        }
         "Mux" => (IrBlockKind::Mux { widths: vec![] }, None),
         "Demux" => {
             let raw = l.raw("Outputs")?;
