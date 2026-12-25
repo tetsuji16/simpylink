@@ -613,6 +613,23 @@ static REGISTRY: &[BlockSpec] = &[
         description: "Signal that rises at a constant slope from the start time",
     },
     BlockSpec {
+        block_type: "FromWorkspace",
+        display_name: "From Workspace",
+        library: "Sources",
+        default_size: (60.0, 30.0),
+        params: &[
+            p("VariableName", "Data (finite [time value] matrix)", "simin", MATRIX),
+            p("SampleTime", "Sample time (continuous 0 only)", "0", ST),
+            p("Interpolate", "Interpolate data (on only)", "on", ParamKind::Enum(&["on", "off"])),
+            p("OutputAfterFinalValue", "Output after final value", "Extrapolation", ParamKind::Enum(&["Extrapolation", "Holding final value", "Setting to zero", "Cyclic repetition"])),
+            p("OutDataTypeStr", "Output data type (double only)", "Inherit: auto", ParamKind::Text),
+            p("ZeroCross", "Zero-crossing detection", "on", ParamKind::Enum(&["on", "off"])),
+        ],
+        ports: ports_0_1,
+        base_name: "From Workspace",
+        description: "Read a finite scalar signal table from the model workspace",
+    },
+    BlockSpec {
         block_type: "DiscreteIntegrator",
         display_name: "Discrete-Time Integrator",
         library: "Discrete",
