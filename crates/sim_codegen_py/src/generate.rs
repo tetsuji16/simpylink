@@ -200,6 +200,13 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
             items.push(("BP", py_list(bp)?));
             items.push(("TABLE", py_list(table)?));
         }
+        IrBlockKind::RepeatingSequence { values, knots, .. } => {
+            items.push(("VALUES", py_list(values)?));
+            let knot_times = knots.iter().map(|(time, _)| *time).collect::<Vec<_>>();
+            let knot_keys = knots.iter().map(|(_, key)| py_str(key)).collect::<Vec<_>>();
+            items.push(("KNOTS", py_list(&knot_times)?));
+            items.push(("KNOT_KEYS", format!("[{}]", knot_keys.join(", "))));
+        }
         IrBlockKind::Ramp { slope, start, x0 } => {
             items.push(("SLOPE", py_float(*slope)?));
             items.push(("START", py_float(*start)?));
@@ -253,6 +260,47 @@ const PULSE_HELPER: &str = r#"def _pulse_high(t, delay, period, width_percent, i
     step = Fraction(period)
     high = step * Fraction(width_percent) / 100
     return q >= origin and (q - origin) % step < high
+"#;
+
+/// Exact affine interpolation over canonical knots, sharing the runtime endpoint map.
+const REPEATING_HELPER: &str = r#"# One scheduler endpoint map; the delay helper, when emitted, owns the same dict.
+_REPEATING_TIME_KEYS = globals().setdefault("_DELAY_TIME_KEYS", {})
+
+
+def _repeating_sequence(t, t_seg, knots, knot_keys, values):
+    """Right-continuous exposed reset, left limit at the previous solver segment end."""
+    from bisect import bisect_right
+    from fractions import Fraction
+
+    if not START_TIME <= t_seg <= t <= STOP_TIME:
+        raise ValueError("Repeating Sequence requested outside its compiled horizon")
+    i = bisect_right(knots, t_seg) - 1
+    j = i % (len(values) - 1)
+    a = values[j]
+    if t == knots[i]:
+        return a
+    b = values[j + 1]
+    if i + 1 >= len(knots) or t > knots[i + 1]:
+        raise ValueError("Repeating Sequence evaluation crossed a scheduled knot")
+    if t == knots[i + 1]:
+        return b
+    if a == b:
+        return a
+    # Major and solver endpoint times have an exact scheduler key. Direct
+    # output calls recover that same identity from the scheduler; arbitrary
+    # interior solver stages use the exact binary64 value actually evaluated.
+    time_key = _REPEATING_TIME_KEYS.get(t)
+    if time_key is None and not _REPEATING_TIME_KEYS and t == t_seg:
+        points = major_time_points(t, exact=True)
+        if points:
+            time_key = points[0][3]
+    if time_key is None:
+        time_key = Fraction(float(t))
+    left, right = Fraction(knot_keys[i]), Fraction(knot_keys[i + 1])
+    if not left < time_key < right:
+        raise ValueError("Repeating Sequence evaluation crossed an exact knot")
+    q = (time_key - left) / (right - left)
+    return float((1 - q) * Fraction(a) + q * Fraction(b))
 "#;
 
 /// Relay mode update (#236), emitted only when used.
@@ -815,6 +863,9 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         IrBlockKind::Pulse { .. } => format!(
             "{vb}_AMPLITUDE if _pulse_high(t_seg, {vb}_DELAY, {vb}_PERIOD, {vb}_WIDTH_PERCENT, {vb}_INITIAL_HIGH, {vb}_TRANSITIONS) else 0.0"
         ),
+        IrBlockKind::RepeatingSequence { .. } => format!(
+            "_repeating_sequence(t, t_seg, {vb}_KNOTS, {vb}_KNOT_KEYS, {vb}_VALUES)"
+        ),
         IrBlockKind::Ramp { .. } => {
             format!("{vb}_X0 + {vb}_SLOPE * (t - {vb}_START) if t >= {vb}_START else {vb}_X0")
         }
@@ -1254,6 +1305,17 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         .any(|b| matches!(b.kind, IrBlockKind::Pulse { .. }))
     {
         for line in PULSE_HELPER.lines() {
+            w.line(line);
+        }
+        w.blank();
+        w.blank();
+    }
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, IrBlockKind::RepeatingSequence { .. }))
+    {
+        for line in REPEATING_HELPER.lines() {
             w.line(line);
         }
         w.blank();
