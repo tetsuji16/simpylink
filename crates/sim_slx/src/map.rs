@@ -847,6 +847,58 @@ impl Reader<'_> {
             self.report.info.push(format!(
                 "{full}: PID Controller library block mapped to PIDController"
             ));
+        } else if (bt == "Reference" && source == REPEATING_SOURCE) || bt == "RepeatingSequence" {
+            bt = "RepeatingSequence".into();
+            let inst: BTreeMap<String, String> =
+                b.children_named("InstanceData").flat_map(p_map).collect();
+            for k in REPEATING_PARAMS
+                .into_iter()
+                .chain(["SampleTime", "OutDataTypeStr"])
+            {
+                if let Some(v) = inst.get(k).or_else(|| ps.get(k)) {
+                    params.insert(k.into(), v.clone());
+                }
+                let effective = b
+                    .children_named("InstanceData")
+                    .flat_map(|parent| parent.children_named("P"))
+                    .filter(|p| p.attr("Name").as_deref() == Some(k))
+                    .last()
+                    .or_else(|| {
+                        b.children_named("P")
+                            .filter(|p| p.attr("Name").as_deref() == Some(k))
+                            .last()
+                    });
+                if effective.is_some_and(|p| {
+                    p.children
+                        .iter()
+                        .any(|node| matches!(node, XmlNode::Element(_)))
+                }) {
+                    params.insert("__repeating_unsupported_xml".into(), "true".into());
+                }
+            }
+            let nested_identity = ["SourceBlock", "SourceType", "LibrarySourceBlock"]
+                .iter()
+                .any(|key| {
+                    b.children_named("P")
+                        .filter(|p| p.attr("Name").as_deref() == Some(*key))
+                        .last()
+                        .is_some_and(|p| {
+                            p.children.iter().any(|n| matches!(n, XmlNode::Element(_)))
+                        })
+                });
+            if nested_identity
+                || (!source.is_empty() && source != REPEATING_SOURCE)
+                || b.children_named("Mask").next().is_some()
+                || b.children_named("System").next().is_some()
+                || ps
+                    .get("SourceType")
+                    .is_some_and(|v| v != "Repeating Sequence")
+                || ps
+                    .get("LibrarySourceBlock")
+                    .is_some_and(|v| v != REPEATING_SOURCE)
+            {
+                params.insert("__repeating_unsupported_xml".into(), "true".into());
+            }
         } else if bt == "Reference" && source == RAMP_SOURCE {
             // Ramp is a masked library block; its values are in InstanceData (#171).
             bt = "Ramp".into();
@@ -888,6 +940,59 @@ impl Reader<'_> {
             for p in s.params {
                 if let Some(v) = ps.get(p.name) {
                     params.insert(p.name.to_string(), v.clone());
+                }
+            }
+            // The Sqrt editor exposes its supported operator. Keep explicit
+            // execution settings from SLX as well, so lowering can reject
+            // unsupported numeric modes rather than quietly use defaults.
+            // Omitted settings remain omitted for older JSON/SLX round trips.
+            if bt == "Sqrt" {
+                for name in [
+                    "OutputSignalType",
+                    "SampleTime",
+                    "SqrtAlgorithmType",
+                    "RSqrtAlgorithmType",
+                    "RsqrtAlgorithmType",
+                    "NumberOfDataPoints",
+                    "Iterations",
+                    "IntermediateResultsDataTypeStr",
+                    "OutDataTypeStr",
+                    "OutMin",
+                    "OutMax",
+                    "RndMeth",
+                    "LockScale",
+                    "SaturateOnIntegerOverflow",
+                ] {
+                    if let Some(v) = ps.get(name) {
+                        params.insert(name.to_string(), v.clone());
+                    }
+                }
+            }
+            if bt == "Selector" {
+                for (_, alias) in sim_core::library::SELECTOR_PARAM_ALIASES {
+                    if let Some(raw) = ps.get(alias) {
+                        params.insert(alias.into(), raw.clone());
+                    }
+                }
+                // p_map uses the last effective P and text() alone ignores
+                // nested elements; never mistake such content for a plain cell.
+                for key in s.params.iter().map(|p| p.name).chain(
+                    sim_core::library::SELECTOR_PARAM_ALIASES
+                        .iter()
+                        .map(|(_, alias)| *alias),
+                ) {
+                    if b.children_named("P")
+                        .filter(|p| p.attr("Name").as_deref() == Some(key))
+                        .last()
+                        .is_some_and(|p| {
+                            p.children.iter().any(|n| matches!(n, XmlNode::Element(_)))
+                        })
+                    {
+                        params.insert(
+                            format!("{}{key}", sim_core::library::SELECTOR_NESTED_PREFIX),
+                            "true".into(),
+                        );
+                    }
                 }
             }
         } else {
@@ -1687,6 +1792,8 @@ fn branch_el(
 
 /// Library path of the Ramp block (#171).
 const RAMP_SOURCE: &str = "simulink/Sources/Ramp";
+const REPEATING_SOURCE: &str = "simulink/Sources/Repeating Sequence";
+const REPEATING_PARAMS: [&str; 2] = ["rep_seq_t", "rep_seq_y"];
 /// Mask parameters of the Ramp block, as named in its InstanceData.
 const RAMP_PARAMS: [&str; 3] = ["slope", "start", "InitialOutput"];
 
@@ -1700,9 +1807,10 @@ pub(crate) fn system_el(
     for b in &sys.blocks {
         let mut e = XmlElement::new("Block");
         let ramp = b.block_type == "Ramp";
+        let repeating = b.block_type == "RepeatingSequence";
         let (bt, extra) = if b.block_type == "PIDController" {
             ("Reference", true)
-        } else if ramp {
+        } else if ramp || repeating {
             ("Reference", false)
         } else {
             (b.block_type.as_str(), false)
@@ -1753,6 +1861,19 @@ pub(crate) fn system_el(
                 }
             }
             e.push(inst);
+        } else if repeating {
+            e.push(p_el("SourceBlock", REPEATING_SOURCE));
+            e.push(p_el("SourceType", "Repeating Sequence"));
+            let mut inst = XmlElement::new("InstanceData");
+            for k in REPEATING_PARAMS
+                .into_iter()
+                .chain(["SampleTime", "OutDataTypeStr"])
+            {
+                if let Some(v) = b.params.get(k) {
+                    inst.push(p_el(k, v));
+                }
+            }
+            e.push(inst);
         } else if ramp {
             e.push(p_el("SourceBlock", RAMP_SOURCE));
             e.push(p_el("SourceType", "Ramp"));
@@ -1764,7 +1885,7 @@ pub(crate) fn system_el(
             }
             e.push(inst);
         }
-        if extra || ramp {
+        if extra || ramp || repeating {
             if let Some(v) = b.params.get("Commented") {
                 e.push(p_el("Commented", v));
             }
@@ -1828,6 +1949,16 @@ pub fn write_slx_bytes(
     model: &Model,
     preserved: Option<&PreservedData>,
 ) -> Result<Vec<u8>, SlxError> {
+    if preserved.is_none() && contains_nested_selector(&model.root) {
+        return Err(SlxError::Unsupported(
+            "cannot write unsupported nested Selector XML without its original SLX package".into(),
+        ));
+    }
+    if preserved.is_none() && contains_unsupported_repeating(&model.root) {
+        return Err(SlxError::Unsupported(
+            "cannot export unsupported Repeating Sequence XML without original package".into(),
+        ));
+    }
     if let Some(preserved) = preserved {
         let mut package = crate::patch::patch_package(model, preserved)?;
         patch_orientations(&mut package, model, preserved)?;
@@ -1838,6 +1969,27 @@ pub fn write_slx_bytes(
         model,
         &crate::create::utc_now(),
     ))
+}
+
+pub(crate) fn contains_nested_selector(system: &System) -> bool {
+    system.blocks.iter().any(|block| {
+        sim_core::library::selector_has_nested_xml(block)
+            || block.system.as_ref().is_some_and(contains_nested_selector)
+    })
+}
+
+pub(crate) fn unsupported_repeating(block: &Block) -> bool {
+    block.block_type == "RepeatingSequence"
+        && block.params.contains_key("__repeating_unsupported_xml")
+}
+pub(crate) fn contains_unsupported_repeating(system: &System) -> bool {
+    system.blocks.iter().any(|block| {
+        unsupported_repeating(block)
+            || block
+                .system
+                .as_ref()
+                .is_some_and(contains_unsupported_repeating)
+    })
 }
 
 /// Writes an SLX file (never overwrites an existing file).

@@ -47,7 +47,8 @@ UNIT_DELAY_3_SAMPLE_TIME = 1.0
 NUM_CONT_STATES = 0
 X0 = []
 NUM_DISC_STATES = 1
-D0 = [UNIT_DELAY_3_INITIAL_CONDITION]
+NUM_DISC_STORAGE = 2
+D0 = [UNIT_DELAY_3_INITIAL_CONDITION, UNIT_DELAY_3_INITIAL_CONDITION]
 DISCRETE_RATES = [(1.0, 0.0)]
 BREAKPOINTS = []
 SCHEDULE_TIME_DECIMALS = {0.0: "0", 1.0: "1", 5.0: "5"}
@@ -57,12 +58,20 @@ LOG_CHANNELS = [
 ]
 
 
-def compute_outputs(t, x, d, t_seg, hits=()):
+def compute_outputs(t, x, d, t_seg, hits=None):
     """Compute every block output at time t in execution order."""
+    if hits is None:
+        points = major_time_points(t) if t == t_seg and START_TIME <= t <= STOP_TIME else ()
+        hits = points[0][2] if points else ()
+    return _compute_outputs(t, x, d, t_seg, True, hits)
+
+
+def _compute_outputs(t, x, d, t_seg, major, hits=()):
+    """Solver stages use last-hit discrete outputs, not pending recurrence states."""
     # Constant (SID 1)
     constant_1 = CONSTANT_1_VALUE
     # Unit Delay (SID 3)
-    unit_delay_3 = d[0]
+    unit_delay_3 = (d[0]) if 0 in hits else d[1]
     # Sum (SID 2)
     sum_2 = constant_1 + unit_delay_3
     return {
@@ -74,7 +83,7 @@ def compute_outputs(t, x, d, t_seg, hits=()):
 
 def compute_derivatives(t, x, d, t_seg):
     """Return dx/dt for the continuous states."""
-    y = compute_outputs(t, x, d, t_seg)
+    y = _compute_outputs(t, x, d, t_seg, False)
     dx = np.zeros(NUM_CONT_STATES)
     return dx
 
@@ -85,6 +94,7 @@ def update_discrete_states(t, x, d, y, hits):
     if 0 in hits:
         # Unit Delay (SID 3), rate 0
         d_next[0] = y["sum_2"]
+        d_next[1] = y["unit_delay_3"]
     return d_next
 
 

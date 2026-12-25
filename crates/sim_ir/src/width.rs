@@ -24,6 +24,7 @@ pub fn propagate_widths(
             | IrBlockKind::UnitDelay { .. }
             | IrBlockKind::DiscreteIntegrator { .. }
             | IrBlockKind::TransportDelay { .. } => Some(l.kind.initial_width()),
+            IrBlockKind::Selector { indices, .. } => Some(indices.len()),
             IrBlockKind::TransferFcn { .. }
             | IrBlockKind::StateSpace { .. }
             | IrBlockKind::Pid { .. } => Some(1),
@@ -166,7 +167,9 @@ fn out_widths(
         | IrBlockKind::SineWave { .. }
         | IrBlockKind::Clock
         | IrBlockKind::Pulse { .. }
-        | IrBlockKind::Ramp { .. } => 1,
+        | IrBlockKind::RepeatingSequence { .. }
+        | IrBlockKind::Ramp { .. }
+        | IrBlockKind::FromWorkspace { .. } => 1,
         IrBlockKind::Gain { .. } => ins.first().copied().unwrap_or(1),
         IrBlockKind::GainVector { gains } => {
             let k = gains.len();
@@ -210,6 +213,24 @@ fn out_widths(
         }
         IrBlockKind::ZeroOrderHold | IrBlockKind::DataTypeConversion { .. } => {
             ins.first().copied().unwrap_or(1)
+        }
+        IrBlockKind::Selector {
+            indices,
+            input_width,
+        } => {
+            let actual = ins.first().copied().unwrap_or(1);
+            if input_width.is_some_and(|expected| expected != actual) {
+                return Err(format!(
+                    "'{name}' Selector input width {actual} does not match the configured width {}",
+                    input_width.unwrap()
+                ));
+            }
+            if let Some(index) = indices.iter().find(|&&index| index >= actual) {
+                return Err(format!(
+                    "'{name}' Selector zero-based index {index} is outside input width {actual}"
+                ));
+            }
+            indices.len()
         }
         IrBlockKind::Mux { .. } => ins.iter().sum(),
         IrBlockKind::Demux { widths } => {

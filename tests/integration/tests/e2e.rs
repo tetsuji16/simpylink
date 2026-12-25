@@ -27,17 +27,17 @@ fn basic_mvp() {
     let (t, y) = ch("gain_constant", "Scope/1");
     assert_close(&t, &[0.0, 0.5, 1.0], 1e-12);
     assert_close(&y, &[6.0; 3], 1e-12);
-    assert_close(&ch("sum_constants", "Out1").1, &[2.5, 2.5], 1e-12);
+    let (t, y) = ch("sum_constants", "Out1");
+    assert_close(&t, &[0.0, 1.0], 1e-12);
+    assert_close(&y, &[2.5, 2.5], 1e-12);
     let (t, y) = ch("step_gain_scope", "Scope/1");
     assert_close(&t, &[0.0, 0.5, 1.0, 1.5, 2.0], 1e-12);
     assert_close(&y, &[0.0, 0.0, 6.0, 6.0, 6.0], 1e-12);
     let mut m = load_fixture("step_gain_scope");
     set(&mut m, 1, "Time", "0.75");
-    assert_close(
-        &simulate_model(&m).unwrap().channels[0].values,
-        &[0.0, 0.0, 6.0, 6.0, 6.0],
-        1e-12,
-    );
+    let r = simulate_model(&m).unwrap();
+    assert_close(&r.time, &[0.0, 0.5, 1.0, 1.5, 2.0], 1e-12);
+    assert_close(&r.channels[0].values, &[0.0, 0.0, 6.0, 6.0, 6.0], 1e-12);
     let mut m = load_fixture("step_gain_scope");
     m.config.output_step = 0.3;
     let r = simulate_model(&m).unwrap();
@@ -54,7 +54,13 @@ fn basic_mvp() {
     );
     let mut m = load_fixture("step_gain_scope");
     set(&mut m, 2, "Gain", "K");
-    assert!(simulate_model(&m).unwrap_err().contains("E_INVALID_PARAM"));
+    let error = simulate_model(&m).unwrap_err();
+    assert!(
+        error.contains("E_INVALID_PARAM")
+            && error.contains("parameter 'Gain'")
+            && error.contains("unknown identifier 'K'"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -123,9 +129,10 @@ fn discrete() {
     );
     let mut m = load_fixture("accumulator");
     set(&mut m, 3, "SampleTime", "[1, 0.5]");
+    // Hits are at .5, 1.5, ...; integer output times see the held last-hit value.
     assert_close(
         &simulate_model(&m).unwrap().channels[0].values,
-        &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+        &[0.0, 0.0, 1.0, 2.0, 3.0, 4.0],
         1e-12,
     );
     let mut m = load_fixture("accumulator");
@@ -141,7 +148,7 @@ fn discrete() {
     m.config.output_step = 0.25;
     assert_close(
         &simulate_model(&m).unwrap().channels[0].values,
-        &[1.0, 1.5, 1.5, 2.0, 2.0, 2.5, 2.5, 3.0, 3.0],
+        &[1.0, 1.0, 1.5, 1.5, 2.0, 2.0, 2.5, 2.5, 3.0],
         1e-12,
     );
     let mut m = load_fixture("dti_constant");
@@ -165,9 +172,11 @@ fn pid_and_feedback() {
     let (t, y) = ch("pi_loop", "Scope/1");
     let exact: Vec<f64> = t.iter().map(|t| 1.0 - (-t).exp()).collect();
     assert_close(&y, &exact, 1e-5);
+    // Despite the fixture name, feedback is a Unit Delay, not a ZOH:
+    // x[n+1] = x[n] + 0.5 * (1 - x[n-1]), x[-1] = x[0] = 0.
     assert_close(
         &ch("hybrid_zoh_loop", "Scope/1").1,
-        &[0.0, 0.5, 0.75, 0.875, 0.9375],
+        &[0.0, 0.5, 1.0, 1.25, 1.25],
         1e-7,
     );
 }

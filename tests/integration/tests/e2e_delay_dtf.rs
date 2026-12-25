@@ -28,15 +28,16 @@ fn delay_and_transfer_functions_match_the_difference_equations() {
         &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
         1e-12,
     );
-    let every_second = |v: &[f64]| v.iter().step_by(2).copied().collect::<Vec<_>>();
+    // Both DTFs sample every second. Verify the whole output grid, including
+    // the intermediate points, rather than observing only sample hits.
     assert_close(
-        &every_second(&r.channels[1].values),
-        &[0.0, 1.0, 1.5, 1.75],
+        &r.channels[1].values,
+        &[0.0, 0.0, 1.0, 1.0, 1.5, 1.5, 1.75],
         1e-12,
     );
     assert_close(
-        &every_second(&r.channels[2].values),
-        &[1.0, 2.0, 2.5, 2.75],
+        &r.channels[2].values,
+        &[1.0, 1.0, 2.0, 2.0, 2.5, 2.5, 2.75],
         1e-12,
     );
 }

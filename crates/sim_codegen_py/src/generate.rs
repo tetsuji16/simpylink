@@ -180,9 +180,32 @@ fn params(w: &mut PyWriter, b: &IrBlock) -> R<()> {
                 items.push(("X0", py_vector(x0)?));
             }
         }
+        IrBlockKind::FromWorkspace {
+            times,
+            values,
+            hold_final,
+        } => {
+            items.push(("TIMES", py_list(times)?));
+            items.push(("VALUES", py_list(values)?));
+            items.push((
+                "HOLD_FINAL",
+                if *hold_final {
+                    "True".into()
+                } else {
+                    "False".into()
+                },
+            ));
+        }
         IrBlockKind::Lookup1D { bp, table, .. } => {
             items.push(("BP", py_list(bp)?));
             items.push(("TABLE", py_list(table)?));
+        }
+        IrBlockKind::RepeatingSequence { values, knots, .. } => {
+            items.push(("VALUES", py_list(values)?));
+            let knot_times = knots.iter().map(|(time, _)| *time).collect::<Vec<_>>();
+            let knot_keys = knots.iter().map(|(_, key)| py_str(key)).collect::<Vec<_>>();
+            items.push(("KNOTS", py_list(&knot_times)?));
+            items.push(("KNOT_KEYS", format!("[{}]", knot_keys.join(", "))));
         }
         IrBlockKind::Ramp { slope, start, x0 } => {
             items.push(("SLOPE", py_float(*slope)?));
@@ -237,6 +260,47 @@ const PULSE_HELPER: &str = r#"def _pulse_high(t, delay, period, width_percent, i
     step = Fraction(period)
     high = step * Fraction(width_percent) / 100
     return q >= origin and (q - origin) % step < high
+"#;
+
+/// Exact affine interpolation over canonical knots, sharing the runtime endpoint map.
+const REPEATING_HELPER: &str = r#"# One scheduler endpoint map; the delay helper, when emitted, owns the same dict.
+_REPEATING_TIME_KEYS = globals().setdefault("_DELAY_TIME_KEYS", {})
+
+
+def _repeating_sequence(t, t_seg, knots, knot_keys, values):
+    """Right-continuous exposed reset, left limit at the previous solver segment end."""
+    from bisect import bisect_right
+    from fractions import Fraction
+
+    if not START_TIME <= t_seg <= t <= STOP_TIME:
+        raise ValueError("Repeating Sequence requested outside its compiled horizon")
+    i = bisect_right(knots, t_seg) - 1
+    j = i % (len(values) - 1)
+    a = values[j]
+    if t == knots[i]:
+        return a
+    b = values[j + 1]
+    if i + 1 >= len(knots) or t > knots[i + 1]:
+        raise ValueError("Repeating Sequence evaluation crossed a scheduled knot")
+    if t == knots[i + 1]:
+        return b
+    if a == b:
+        return a
+    # Major and solver endpoint times have an exact scheduler key. Direct
+    # output calls recover that same identity from the scheduler; arbitrary
+    # interior solver stages use the exact binary64 value actually evaluated.
+    time_key = _REPEATING_TIME_KEYS.get(t)
+    if time_key is None and not _REPEATING_TIME_KEYS and t == t_seg:
+        points = major_time_points(t, exact=True)
+        if points:
+            time_key = points[0][3]
+    if time_key is None:
+        time_key = Fraction(float(t))
+    left, right = Fraction(knot_keys[i]), Fraction(knot_keys[i + 1])
+    if not left < time_key < right:
+        raise ValueError("Repeating Sequence evaluation crossed an exact knot")
+    q = (time_key - left) / (right - left)
+    return float((1 - q) * Fraction(a) + q * Fraction(b))
 "#;
 
 /// Relay mode update (#236), emitted only when used.
@@ -323,6 +387,47 @@ fn initial_entries(b: &IrBlock, vb: &str) -> Vec<String> {
     }
 }
 
+/// MinMax of one vector is a scalar reduction; with multiple inputs it is
+/// element-wise, with scalar expansion. fmin/fmax ignore NaN unless every
+/// corresponding input is NaN (MathWorks MinMax, R2026b).
+fn minmax_expr(c: &Ctx, b: &IrBlock, is_max: bool, inputs: u32) -> String {
+    let op = if is_max { "fmax" } else { "fmin" };
+    let expr = if inputs <= 1 {
+        if c.in_w(b, 0) <= 1 {
+            return c.u(b, 0);
+        }
+        format!("np.{op}.reduce({})", c.u(b, 0))
+    } else {
+        let args: Vec<String> = (0..inputs as usize).map(|i| c.u(b, i)).collect();
+        format!(
+            "np.{op}.reduce(np.broadcast_arrays({}), axis=0)",
+            args.join(", ")
+        )
+    };
+    if b.width <= 1 {
+        format!("float({expr})")
+    } else {
+        expr
+    }
+}
+
+/// Exact real-double square-root operations. NumPy follows IEEE arithmetic:
+/// negative real sqrt gives NaN, and reciprocal sqrt of zero gives infinity.
+/// Keep the scalar contract as a Python float and the vector shape unchanged.
+fn sqrt_expr(c: &Ctx, b: &IrBlock, op: SqrtOp) -> String {
+    let u = c.u(b, 0);
+    let expr = match op {
+        SqrtOp::Sqrt => format!("np.sqrt({u})"),
+        SqrtOp::SignedSqrt => format!("np.copysign(np.sqrt(np.abs({u})), {u})"),
+        SqrtOp::RSqrt => format!("np.divide(1.0, np.sqrt({u}))"),
+    };
+    if b.width <= 1 {
+        format!("float({expr})")
+    } else {
+        expr
+    }
+}
+
 /// Output expression for a block with vector signals (#162), or none when the
 /// scalar expression already works element-wise through NumPy broadcasting.
 fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
@@ -354,6 +459,8 @@ fn vector_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         }
         IrBlockKind::Sum { .. } | IrBlockKind::Product { .. } => None,
         IrBlockKind::Abs => Some(format!("np.abs({})", c.u(b, 0))),
+        IrBlockKind::Sqrt { op } => Some(sqrt_expr(c, b, *op)),
+        IrBlockKind::MinMax { is_max, inputs } => Some(minmax_expr(c, b, *is_max, *inputs)),
         IrBlockKind::Saturate { .. } => Some(format!(
             "np.clip({}, {vb}_LOWER_LIMIT, {vb}_UPPER_LIMIT)",
             c.u(b, 0)
@@ -539,6 +646,43 @@ def _lookup1d(u, bp, table, interp, extrap):
         return table[i] if u == bp[i] else table[i + 1]
     return table[i] + (u - bp[i]) * (table[i + 1] - table[i]) / (bp[i + 1] - bp[i])"#;
 
+/// Continuous finite scalar From Workspace table, emitted only when used.
+const FROM_WORKSPACE_HELPER: &str = r#"from bisect import bisect_right
+from fractions import Fraction
+from functools import lru_cache
+
+
+@lru_cache(maxsize=4096)
+def _from_workspace_affine(t0, t1, y0, y1):
+    """Cache exact affine coefficients of a binary64 sample segment."""
+    start = Fraction(t0)
+    first = Fraction(y0)
+    slope = (Fraction(y1) - first) / (Fraction(t1) - start)
+    return slope, first - slope * start
+
+
+def _from_workspace(t, times, values, hold_final, block):
+    """Linear interpolation and endpoint extrapolation of numeric data."""
+    t = float(t)
+    if not math.isfinite(t):
+        raise SimulationError(f"From Workspace {block}: non-finite time")
+    if t >= times[-1] and (hold_final or t == times[-1]):
+        return values[-1]
+    i = min(max(bisect_right(times, t) - 1, 0), len(times) - 2)
+    if t == times[i] or values[i] == values[i + 1]:
+        return values[i]
+    # Independent rounded weights lose near-endpoint and subnormal values.
+    # Compute the affine expression on exact binary64 rationals and round
+    # once. Cache only scalar segment coefficients, with a bounded size.
+    slope, intercept = _from_workspace_affine(times[i], times[i + 1], values[i], values[i + 1])
+    try:
+        out = float(slope * Fraction(t) + intercept)
+    except OverflowError:
+        raise SimulationError(f"From Workspace {block}: result outside finite double range") from None
+    if not math.isfinite(out):
+        raise SimulationError(f"From Workspace {block}: result outside finite double range")
+    return out"#;
+
 fn period(b: &IrBlock) -> R<String> {
     match b.sample_time {
         sim_ir::SampleTime::Discrete { period, .. } => py_float(period),
@@ -548,6 +692,20 @@ fn period(b: &IrBlock) -> R<String> {
 
 /// Builds a block's Python output expression, or none for blocks without outputs.
 fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
+    if let IrBlockKind::Selector { indices, .. } = &b.kind {
+        let input = c.u(b, 0);
+        let expr = match indices.as_slice() {
+            [index] => format!("float(np.atleast_1d({input})[{index}])"),
+            [] => {
+                return Err(CodegenError::Internal(format!(
+                    "Selector '{}' has no indices",
+                    b.name
+                )))
+            }
+            _ => format!("np.atleast_1d({input})[{indices:?}]"),
+        };
+        return Ok(Some(expr));
+    }
     if let IrBlockKind::Mux { widths } = &b.kind {
         return Ok(Some(mux_expr(c, b, widths)));
     }
@@ -620,24 +778,8 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
                 }
             }
         }
-        IrBlockKind::Sqrt { op } => {
-            let u = c.u(b, 0);
-            match op {
-                SqrtOp::Sqrt => format!("math.sqrt({u})"),
-                SqrtOp::SignedSqrt => format!("math.copysign(math.sqrt(abs({u})), {u})"),
-                SqrtOp::RSqrt => format!("1.0 / math.sqrt({u})"),
-            }
-        }
-        IrBlockKind::MinMax { is_max, inputs } => {
-            let f = if *is_max { "max" } else { "min" };
-            if *inputs <= 1 {
-                // A single scalar input is its own minimum and maximum.
-                c.u(b, 0)
-            } else {
-                let args: Vec<String> = (0..*inputs as usize).map(|i| c.u(b, i)).collect();
-                format!("{f}({})", args.join(", "))
-            }
-        }
+        IrBlockKind::Sqrt { op } => sqrt_expr(c, b, *op),
+        IrBlockKind::MinMax { is_max, inputs } => minmax_expr(c, b, *is_max, *inputs),
         IrBlockKind::Relay { .. } => format!(
             "{vb}_ON_OUTPUT if {}[0] else {vb}_OFF_OUTPUT",
             relay_mode(c, b)
@@ -724,9 +866,16 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
             format!("{vb}_AMPLITUDE * math.sin({vb}_FREQUENCY * t + {vb}_PHASE) + {vb}_BIAS")
         }
         IrBlockKind::Clock => "t".into(),
+        IrBlockKind::FromWorkspace { .. } => format!(
+            "_from_workspace(t, {vb}_TIMES, {vb}_VALUES, {vb}_HOLD_FINAL, {})",
+            py_str(&format!("{} (SID {})", b.name, b.sid.0))
+        ),
         // Piecewise in time: evaluated at the interval start like Step (#171).
         IrBlockKind::Pulse { .. } => format!(
             "{vb}_AMPLITUDE if _pulse_high(t_seg, {vb}_DELAY, {vb}_PERIOD, {vb}_WIDTH_PERCENT, {vb}_INITIAL_HIGH, {vb}_TRANSITIONS) else 0.0"
+        ),
+        IrBlockKind::RepeatingSequence { .. } => format!(
+            "_repeating_sequence(t, t_seg, {vb}_KNOTS, {vb}_KNOT_KEYS, {vb}_VALUES)"
         ),
         IrBlockKind::Ramp { .. } => {
             format!("{vb}_X0 + {vb}_SLOPE * (t - {vb}_START) if t >= {vb}_START else {vb}_X0")
@@ -793,7 +942,8 @@ fn output_expr(c: &Ctx, b: &IrBlock) -> R<Option<String>> {
         IrBlockKind::ConstantVector { .. }
         | IrBlockKind::GainVector { .. }
         | IrBlockKind::Mux { .. }
-        | IrBlockKind::Demux { .. } => {
+        | IrBlockKind::Demux { .. }
+        | IrBlockKind::Selector { .. } => {
             return Err(CodegenError::UnsupportedBlock {
                 name: b.name.clone(),
                 block_type: b.block_type.clone(),
@@ -942,10 +1092,11 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         matches!(b.kind, IrBlockKind::ZeroOrderHold)
             && matches!(b.sample_time, sim_ir::SampleTime::Discrete { .. })
     });
+    let has_sampled_outputs = has_discrete_zoh || ir.blocks.iter().any(|b| b.held_output.is_some());
     let has_memory = ir.blocks.iter().any(has_block_memory);
     // Major time steps are told apart from solver stages when a block samples or
     // keeps memory there (ZOH #166, Relay #236, Transport Delay #237).
-    let needs_major = has_discrete_zoh || has_memory;
+    let needs_major = has_sampled_outputs || has_memory;
     let doc_name = ir.model_name.replace('\\', "\\\\").replace('"', "'");
     w.line("#!/usr/bin/env python3");
     w.line("\"\"\"Simulation code generated by simpylink.");
@@ -1040,6 +1191,7 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.line(&format!("NUM_CONT_STATES = {}", ir.num_cont_states));
     let mut x0 = vec![];
     let mut d0 = vec![];
+    let mut h0 = vec![];
     for b in &sorted {
         let vb = b.var_base.to_uppercase();
         match &b.kind {
@@ -1061,9 +1213,33 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
             }
             _ => {}
         }
+        if b.held_output.is_some() {
+            match &b.kind {
+                IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => {
+                    h0.extend(initial_entries(b, &vb))
+                }
+                IrBlockKind::Delay { .. } => h0.push(format!("{vb}_INITIAL_CONDITION")),
+                IrBlockKind::DiscreteTransferFcn { .. } => {
+                    h0.push(format!("float({vb}_C @ {vb}_X0)"))
+                }
+                _ => {
+                    return Err(CodegenError::Internal(format!(
+                        "unexpected held output of '{}'",
+                        b.name
+                    )))
+                }
+            }
+        }
     }
     w.line(&format!("X0 = [{}]", x0.join(", ")));
     w.line(&format!("NUM_DISC_STATES = {}", ir.num_disc_states));
+    if ir.num_held_outputs > 0 {
+        w.line(&format!(
+            "NUM_DISC_STORAGE = {}",
+            ir.num_disc_states + ir.num_held_outputs
+        ));
+    }
+    d0.extend(h0);
     w.line(&format!("D0 = [{}]", d0.join(", ")));
     let rates: R<Vec<String>> = ir
         .discrete_rates
@@ -1171,6 +1347,17 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.blank();
         w.blank();
     }
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, IrBlockKind::RepeatingSequence { .. }))
+    {
+        for line in REPEATING_HELPER.lines() {
+            w.line(line);
+        }
+        w.blank();
+        w.blank();
+    }
     if ir.blocks.iter().any(|b| {
         matches!(
             b.kind,
@@ -1196,15 +1383,26 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.blank();
         w.blank();
     }
+    if ir
+        .blocks
+        .iter()
+        .any(|b| matches!(b.kind, IrBlockKind::FromWorkspace { .. }))
+    {
+        for line in FROM_WORKSPACE_HELPER.lines() {
+            w.line(line);
+        }
+        w.blank();
+        w.blank();
+    }
     // compute_outputs
-    w.line(if has_discrete_zoh {
+    w.line(if has_sampled_outputs {
         "def compute_outputs(t, x, d, t_seg, hits=None):"
     } else {
         "def compute_outputs(t, x, d, t_seg, hits=()):"
     });
     w.indent();
     w.line("\"\"\"Compute every block output at time t in execution order.\"\"\"");
-    if has_discrete_zoh {
+    if has_sampled_outputs {
         // Direct callers can omit hits; the simulation loop always supplies them.
         w.line("if hits is None:");
         w.indent();
@@ -1221,7 +1419,11 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         w.blank();
         w.line("def _compute_outputs(t, x, d, t_seg, major, hits=()):");
         w.indent();
-        w.line("\"\"\"major is False in solver stages: ZOH samples, Relay modes and delay histories are held.\"\"\"");
+        if ir.blocks.iter().any(|b| b.held_output.is_some()) {
+            w.line("\"\"\"Solver stages use last-hit discrete outputs, not pending recurrence states.\"\"\"");
+        } else {
+            w.line("\"\"\"major is False in solver stages: ZOH samples, Relay modes and delay histories are held.\"\"\"");
+        }
     }
     if has_memory {
         // The scheduler emits START_TIME exactly once. Initialization is an
@@ -1244,6 +1446,25 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         }
         let Some(expr) = output_expr(&c, b)? else {
             continue;
+        };
+        // The raw hit output is computed in the existing DF order, before
+        // any recurrence changes. Non-hits and minor stages never read the
+        // next sample's state.
+        let expr = if let Some(held) = &b.held_output {
+            let Some(rate) = b.rate_index else {
+                return Err(CodegenError::Internal(format!(
+                    "held output of '{}' has no rate",
+                    b.name
+                )));
+            };
+            let held_expr = if held.len() == 1 {
+                format!("d[{}]", held.start)
+            } else {
+                format!("d[{}:{}].copy()", held.start, held.end)
+            };
+            format!("({expr}) if {rate} in hits else {held_expr}")
+        } else {
+            expr
         };
         let Some(out) = b.outputs.first() else {
             continue;
@@ -1364,6 +1585,21 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
                 c.uy(b, 0)
             )),
             _ => {}
+        }
+        if let Some(held) = &b.held_output {
+            let output = b
+                .outputs
+                .first()
+                .and_then(|s| c.names.get(s))
+                .ok_or_else(|| {
+                    CodegenError::Internal(format!("held output of '{}' has no signal", b.name))
+                })?;
+            let ix = if held.len() == 1 {
+                held.start.to_string()
+            } else {
+                format!("{}:{}", held.start, held.end)
+            };
+            w.line(&format!("d_next[{ix}] = y[{}]", py_str(output)));
         }
         w.dedent();
     }

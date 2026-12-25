@@ -305,9 +305,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     // states (sid order)
     let mut cont = BTreeMap::new();
     let mut disc = BTreeMap::new();
-    let (mut co, mut dof) = (0usize, 0usize);
+    let mut held = BTreeMap::new();
+    let (mut co, mut dof, mut hof) = (0usize, 0usize, 0usize);
     for sid in &nodes {
-        let (Some((l, _)), Some(st)) = (lowered.get(sid), resolved.get(sid)) else {
+        let (Some((l, fb)), Some(st)) = (lowered.get(sid), resolved.get(sid)) else {
             diags.push(internal(format!(
                 "block {sid:?} has no lowered form or sample time"
             )));
@@ -337,6 +338,33 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             disc.insert(*sid, dof..dof + nd);
             dof += nd;
         }
+        if k.has_held_output() {
+            if let (
+                IrBlockKind::DiscreteTransferFcn { d, .. },
+                SampleTime::Discrete { period, offset },
+            ) = (k, st)
+            {
+                if *d != 0.0
+                    && !crate::decimal::is_sample_hit(model.config.start_time, *period, *offset)
+                {
+                    diags.push(Diagnostic::error(
+                        E_UNSUPPORTED_FEATURE,
+                        "Discrete Transfer Fcn with direct feedthrough requires an initial sample hit (pre-hit output is not supported)",
+                        Location::block(&fb.path, *sid),
+                    ));
+                    return fail(diags);
+                }
+            }
+            let width = block_width.get(sid).copied().unwrap_or(1);
+            held.insert(*sid, hof..hof + width);
+            hof += width;
+        }
+    }
+    // Preserve the original mathematical state indices and public count.
+    // Held outputs are cache slots after every recurrence range.
+    for range in held.values_mut() {
+        range.start += dof;
+        range.end += dof;
     }
     // fixed-step solvers (#99): decide h and validate it against the rates
     let mut fixed_step: Option<f64> = None;
@@ -472,6 +500,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             sample_time: st,
             cont_state: cont.get(sid).cloned(),
             disc_state: disc.get(sid).cloned(),
+            held_output: held.get(sid).cloned(),
             rate_index: if disc.contains_key(sid) {
                 rate_index(&rates, st)
             } else {
@@ -483,8 +512,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     // breakpoints
     let cfg = &model.config;
     let mut bps: Vec<f64> = vec![];
-    let mut pulse_bps = Vec::new();
+    let mut exact_bps = Vec::new();
+    let mut exact_workspace_knots = false;
     let mut pulse_schedules = BTreeMap::new();
+    let mut repeating_count = 0usize;
     for sid in &nodes {
         let Some((l, _)) = lowered.get(sid) else {
             diags.push(internal(format!("block {sid:?} was not lowered")));
@@ -496,8 +527,49 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             }
         };
         match l.kind {
+            IrBlockKind::RepeatingSequence { ref times, .. } => {
+                let loc = lowered
+                    .get(sid)
+                    .map(|(_, fb)| Location::block(&fb.path, *sid))
+                    .unwrap_or_default();
+                if cfg.start_time != 0.0 {
+                    diags.push(Diagnostic::error(
+                        E_UNSUPPORTED_FEATURE,
+                        "Repeating Sequence requires simulation start time zero",
+                        loc,
+                    ));
+                    return fail(diags);
+                }
+                match crate::repeating::knots(
+                    times,
+                    cfg.stop_time,
+                    MAX_PULSE_EDGES.saturating_sub(repeating_count),
+                ) {
+                    Ok(crate::repeating::KnotSchedule { knots, events }) => {
+                        repeating_count += knots.len() - 1;
+                        if let Some(IrBlock {
+                            kind: IrBlockKind::RepeatingSequence { knots: slot, .. },
+                            ..
+                        }) = blocks.iter_mut().find(|block| block.sid == *sid)
+                        {
+                            *slot = knots;
+                        }
+                        exact_bps.extend(events);
+                    }
+                    Err(message) => {
+                        diags.push(Diagnostic::error(E_UNSUPPORTED_FEATURE, message, loc));
+                        return fail(diags);
+                    }
+                }
+            }
             IrBlockKind::Step { time, .. } => add(time),
             IrBlockKind::Ramp { start, .. } => add(start),
+            IrBlockKind::FromWorkspace { ref times, .. } => {
+                exact_workspace_knots = true;
+                for &time in times {
+                    add(time);
+                }
+            }
             // Rising and falling edges of each period (#171).
             IrBlockKind::Pulse {
                 period,
@@ -524,7 +596,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
                                 transitions: times.iter().map(|(time, _)| *time).collect(),
                             },
                         );
-                        pulse_bps.extend(times);
+                        exact_bps.extend(times);
                     }
                     Err(message) => {
                         let loc = lowered
@@ -539,15 +611,14 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             _ => {}
         }
     }
-    // Preserve exact pulse identities for the scheduler. A rounded float
-    // alone cannot distinguish a pulse edge from a nearby output/rate tick.
-    let precise_breakpoints = if pulse_bps.is_empty() {
+    // Preserve exact periodic source edges and workspace knots, including nearby ticks.
+    let precise_breakpoints = if exact_bps.is_empty() && !exact_workspace_knots {
         bps.sort_by(|a, b| a.total_cmp(b));
         bps.dedup_by(|later, kept| (*later - *kept).abs() <= 1e-12);
         Vec::new()
     } else {
         let mut precise: Vec<String> = bps.iter().map(f64::to_string).collect();
-        for (time, decimal) in pulse_bps {
+        for (time, decimal) in exact_bps {
             bps.push(time);
             precise.push(decimal);
         }
@@ -684,6 +755,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         signals,
         num_cont_states: co,
         num_disc_states: dof,
+        num_held_outputs: hof,
         discrete_rates: rates,
         breakpoints: bps,
         precise_breakpoints,
@@ -821,8 +893,10 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::Gain { .. }
             | IrBlockKind::Sum { .. }
             | IrBlockKind::Product { .. }
+            | IrBlockKind::MinMax { .. }
             | IrBlockKind::Bias { .. }
             | IrBlockKind::Abs
+            | IrBlockKind::Sqrt { .. }
             | IrBlockKind::Saturate { .. }
             | IrBlockKind::Switch { .. }
             | IrBlockKind::Integrator { .. }
@@ -832,6 +906,7 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::TransportDelay { .. }
             | IrBlockKind::Mux { .. }
             | IrBlockKind::Demux { .. }
+            | IrBlockKind::Selector { .. }
             | IrBlockKind::Scope
             | IrBlockKind::Display
             | IrBlockKind::ToWorkspace { .. }
