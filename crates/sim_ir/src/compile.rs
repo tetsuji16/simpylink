@@ -484,6 +484,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
     let cfg = &model.config;
     let mut bps: Vec<f64> = vec![];
     let mut pulse_bps = Vec::new();
+    let mut exact_workspace_knots = false;
     let mut pulse_schedules = BTreeMap::new();
     for sid in &nodes {
         let Some((l, _)) = lowered.get(sid) else {
@@ -498,6 +499,12 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         match l.kind {
             IrBlockKind::Step { time, .. } => add(time),
             IrBlockKind::Ramp { start, .. } => add(start),
+            IrBlockKind::FromWorkspace { ref times, .. } => {
+                exact_workspace_knots = true;
+                for &time in times {
+                    add(time);
+                }
+            }
             // Rising and falling edges of each period (#171).
             IrBlockKind::Pulse {
                 period,
@@ -539,9 +546,10 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             _ => {}
         }
     }
-    // Preserve exact pulse identities for the scheduler. A rounded float
-    // alone cannot distinguish a pulse edge from a nearby output/rate tick.
-    let precise_breakpoints = if pulse_bps.is_empty() {
+    // Preserve exact pulse identities and workspace knots for the scheduler.
+    // A rounded pulse edge or a tolerance-based de-duplication must not
+    // erase a nearby independent output/rate tick or a distinct data knot.
+    let precise_breakpoints = if pulse_bps.is_empty() && !exact_workspace_knots {
         bps.sort_by(|a, b| a.total_cmp(b));
         bps.dedup_by(|later, kept| (*later - *kept).abs() <= 1e-12);
         Vec::new()
