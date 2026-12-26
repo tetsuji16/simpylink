@@ -652,10 +652,12 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             _ => {}
         }
     }
-    // Preserve exact periodic source edges and workspace knots, including nearby ticks.
+    // Distinct representable source events must split integration intervals,
+    // even when they are less than 1e-12 apart. The scheduler handles exact
+    // coincident ticks and reports collisions that round to the same float.
     let precise_breakpoints = if exact_bps.is_empty() && !exact_workspace_knots {
         bps.sort_by(|a, b| a.total_cmp(b));
-        bps.dedup_by(|later, kept| (*later - *kept).abs() <= 1e-12);
+        bps.dedup();
         Vec::new()
     } else {
         let mut precise: Vec<String> = bps.iter().map(f64::to_string).collect();
