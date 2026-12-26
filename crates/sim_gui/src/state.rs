@@ -691,12 +691,22 @@ impl AppState {
 
     /// All points of Scope `sid` from the current results; computed once per result set.
     pub fn scope_series_cached(&mut self, sid: BlockId) -> &[crate::scope::ScopeSeries] {
+        self.scope_data_cached(sid).0
+    }
+
+    /// Cached plot points plus the original, unfiltered run data used by waveform cursors.
+    pub fn scope_data_cached(
+        &mut self,
+        sid: BlockId,
+    ) -> (&[crate::scope::ScopeSeries], Option<&SimResults>) {
         let Some(results) = self.results.as_ref() else {
-            return &[];
+            return (&[], None);
         };
-        self.scope_cache
+        let series = self
+            .scope_cache
             .entry(sid)
-            .or_insert_with(|| crate::scope::scope_series(results, sid))
+            .or_insert_with(|| crate::scope::scope_series(results, sid));
+        (series, Some(results))
     }
 
     /// Text of the unsaved-changes dialog for the pending action; None when no dialog is open.
