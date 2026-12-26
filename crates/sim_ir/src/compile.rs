@@ -302,6 +302,31 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         }
     };
     let rates = discrete_rates(&resolved);
+    // Explicit constant sample time never executes again after initialization.
+    // A stateless direct-feedthrough block would silently become a continuous
+    // computation, so reject that configuration clearly (#330).
+    for sid in &nodes {
+        let Some((l, fb)) = lowered.get(sid) else {
+            continue;
+        };
+        if matches!(l.sample_time, Some(SampleTime::Constant))
+            && l.kind.direct_feedthrough()
+            && !l.kind.needs_discrete()
+            && !matches!(l.kind, IrBlockKind::ZeroOrderHold)
+        {
+            diags.push(Diagnostic::error(
+                E_UNSUPPORTED_FEATURE,
+                format!(
+                    "'{}': constant SampleTime is not supported with direct feedthrough; choose continuous or discrete SampleTime",
+                    fb.block.name
+                ),
+                Location::block(&fb.path, *sid),
+            ));
+        }
+    }
+    if has_errors(&diags) {
+        return fail(diags);
+    }
     // states (sid order)
     let mut cont = BTreeMap::new();
     let mut disc = BTreeMap::new();
@@ -338,21 +363,26 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             disc.insert(*sid, dof..dof + nd);
             dof += nd;
         }
-        if k.has_held_output() {
-            if let (
-                IrBlockKind::DiscreteTransferFcn { d, .. },
-                SampleTime::Discrete { period, offset },
-            ) = (k, st)
-            {
-                if *d != 0.0
-                    && !crate::decimal::is_sample_hit(model.config.start_time, *period, *offset)
+        let stateful_hold = k.has_held_output();
+        let stateless_hold =
+            k.stateless_output_hold() && matches!(l.sample_time, Some(SampleTime::Discrete { .. }));
+        if stateful_hold || stateless_hold {
+            if stateful_hold {
+                if let (
+                    IrBlockKind::DiscreteTransferFcn { d, .. },
+                    SampleTime::Discrete { period, offset },
+                ) = (k, st)
                 {
-                    diags.push(Diagnostic::error(
-                        E_UNSUPPORTED_FEATURE,
-                        "Discrete Transfer Fcn with direct feedthrough requires an initial sample hit (pre-hit output is not supported)",
-                        Location::block(&fb.path, *sid),
-                    ));
-                    return fail(diags);
+                    if *d != 0.0
+                        && !crate::decimal::is_sample_hit(model.config.start_time, *period, *offset)
+                    {
+                        diags.push(Diagnostic::error(
+                            E_UNSUPPORTED_FEATURE,
+                            "Discrete Transfer Fcn with direct feedthrough requires an initial sample hit (pre-hit output is not supported)",
+                            Location::block(&fb.path, *sid),
+                        ));
+                        return fail(diags);
+                    }
                 }
             }
             let width = block_width.get(sid).copied().unwrap_or(1);
@@ -501,7 +531,7 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
             cont_state: cont.get(sid).cloned(),
             disc_state: disc.get(sid).cloned(),
             held_output: held.get(sid).cloned(),
-            rate_index: if disc.contains_key(sid) {
+            rate_index: if disc.contains_key(sid) || held.contains_key(sid) {
                 rate_index(&rates, st)
             } else {
                 None
