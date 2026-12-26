@@ -47,7 +47,8 @@ UNIT_DELAY_3_SAMPLE_TIME = 1.0
 NUM_CONT_STATES = 0
 X0 = []
 NUM_DISC_STATES = 1
-D0 = [UNIT_DELAY_3_INITIAL_CONDITION]
+NUM_DISC_STORAGE = 2
+D0 = [UNIT_DELAY_3_INITIAL_CONDITION, UNIT_DELAY_3_INITIAL_CONDITION]
 DISCRETE_RATES = [(1.0, 0.0)]
 BREAKPOINTS = []
 SCHEDULE_TIME_DECIMALS = {0.0: "0", 1.0: "1", 5.0: "5"}
@@ -57,12 +58,20 @@ LOG_CHANNELS = [
 ]
 
 
-def compute_outputs(t, x, d, t_seg, hits=()):
+def compute_outputs(t, x, d, t_seg, hits=None):
     """Compute every block output at time t in execution order."""
+    if hits is None:
+        points = major_time_points(t) if t == t_seg and START_TIME <= t <= STOP_TIME else ()
+        hits = points[0][2] if points else ()
+    return _compute_outputs(t, x, d, t_seg, True, hits)
+
+
+def _compute_outputs(t, x, d, t_seg, major, hits=()):
+    """Solver stages use last-hit discrete outputs, not pending recurrence states."""
     # Constant (SID 1)
     constant_1 = CONSTANT_1_VALUE
     # Unit Delay (SID 3)
-    unit_delay_3 = d[0]
+    unit_delay_3 = (d[0]) if 0 in hits else d[1]
     # Sum (SID 2)
     sum_2 = constant_1 + unit_delay_3
     return {
@@ -74,7 +83,7 @@ def compute_outputs(t, x, d, t_seg, hits=()):
 
 def compute_derivatives(t, x, d, t_seg):
     """Return dx/dt for the continuous states."""
-    y = compute_outputs(t, x, d, t_seg)
+    y = _compute_outputs(t, x, d, t_seg, False)
     dx = np.zeros(NUM_CONT_STATES)
     return dx
 
@@ -85,6 +94,7 @@ def update_discrete_states(t, x, d, y, hits):
     if 0 in hits:
         # Unit Delay (SID 3), rate 0
         d_next[0] = y["sum_2"]
+        d_next[1] = y["unit_delay_3"]
     return d_next
 
 
@@ -100,10 +110,6 @@ def log_values(y):
 # ===========================================================================
 class SimulationError(Exception):
     """Raised when the simulation cannot continue."""
-
-
-def _time_tolerance():
-    return 1e-9 * max(1.0, abs(START_TIME), abs(STOP_TIME))
 
 
 FIXED_METHODS = ("ode1", "ode2", "ode3", "ode4", "ode5")
@@ -163,8 +169,8 @@ def fixed_step(fun, t, h, x, method):
     return out
 
 
-def major_time_points(at_time=None):
-    """Return a sorted list of (t, is_output, hit_rate_indices)."""
+def major_time_points(at_time=None, exact=False):
+    """Return sorted (t, is_output, hit_rate_indices), plus exact tick when requested."""
     # Treat configured decimal grid values as exact until each tick is emitted.
     # This aligns 3 * 0.1 with 2 * 0.15 without flattening nearby valid ticks.
     from fractions import Fraction
@@ -176,7 +182,9 @@ def major_time_points(at_time=None):
         values.append(FIXED_STEP)
     decimals = globals().get("SCHEDULE_TIME_DECIMALS", {})
     fractions = {v: Fraction(decimals.get(v, str(v))) for v in values}
-    scale = math.lcm(*(r.denominator for r in fractions.values()))
+    auto_span = FIXED_STEP is not None and globals().get("AUTO_SPAN_STEP", False)
+    auto_step = (fractions[STOP_TIME] - fractions[START_TIME]) / 50 if auto_span else None
+    scale = math.lcm(*(r.denominator for r in fractions.values()), auto_step.denominator if auto_span else 1)
     ticks = {v: r.numerator * (scale // r.denominator) for v, r in fractions.items()}
     start, stop = ticks[START_TIME], ticks[STOP_TIME]
 
@@ -213,14 +221,35 @@ def major_time_points(at_time=None):
     events.extend((ticks[t], "break", None) for t in breakpoints if start <= ticks[t] <= stop and (at_time is None or at_time == float(t)))
     for index, (period, offset) in enumerate(DISCRETE_RATES):
         events.extend((t, "hit", index) for t in grid(ticks[offset], ticks[period]))
-    if FIXED_STEP is not None:
+    if auto_span:
+        # Automatic grid points are integration subdivisions, not user events.
+        # If one rounds onto a semantic event, retain that event's exact identity.
+        # Genuine collisions between user events or explicit fixed steps still fail.
+        occupied = {tick / scale for tick, _, _ in events}
+        step = auto_step.numerator * (scale // auto_step.denominator)
+        # Distinct automatic subdivisions may also round to the same float.
+        # Keep the exact tick nearest that binary float; on a tie keep the
+        # earlier tick. The integer distance has a common denominator for
+        # every candidate of this float, so no floating tolerance is needed.
+        nearest = {}
+        for k in range(51):
+            tick = start + k * step
+            value = tick / scale
+            if (at_time is not None and value != at_time) or value in occupied:
+                continue
+            num, den = value.as_integer_ratio()
+            candidate = (abs(tick * den - num * scale), tick)
+            if value not in nearest or candidate < nearest[value]:
+                nearest[value] = candidate
+        events.extend((tick, "step", None) for _, tick in nearest.values())
+    elif FIXED_STEP is not None:
         events.extend((t, "step", None) for t in grid(start, ticks[FIXED_STEP]))
     events.sort(key=lambda e: e[0])
     points = []
     previous_tick = None
     for tick, kind, index in events:
         if tick == previous_tick:
-            t, is_output, hits = points[-1]
+            t, is_output, hits = points[-1][:3]
         else:
             t = tick / scale
             if points and t == points[-1][0]:
@@ -232,21 +261,26 @@ def major_time_points(at_time=None):
             is_output = True
         if kind == "hit" and index not in hits:
             hits = hits + (index,)
-        points[-1] = (t, is_output, hits)
+        point = (t, is_output, hits)
+        points[-1] = (*point, Fraction(tick, scale)) if exact else point
     return points
 
 
 def _zero_crossing_events(t_cur, x_cur, d_hold, t_seg):
-    """Terminal events for the zero crossings that are not exactly zero at t_cur."""
+    """Terminal crossings and departure from an exactly-zero plateau."""
     if NUM_ZERO_CROSSINGS == 0:
         return None
     g0 = zero_crossing_signals(t_cur, x_cur, d_hold, t_seg)
     events = []
     for i in range(NUM_ZERO_CROSSINGS):
         if g0[i] == 0.0:
-            # A quantity sitting on zero would stop the solver at once, forever.
-            continue
-        g = (lambda i: lambda tt, xx: zero_crossing_signals(tt, xx, d_hold, t_seg)[i])(i)
+            # Re-arm this signal when it leaves zero. Skipping it for the
+            # interval loses subsequent crossings of a rounded zero plateau.
+            # This pure sign predicate is safe for non-monotonic locator calls.
+            g = (lambda i: lambda tt, xx: -1.0 if zero_crossing_signals(tt, xx, d_hold, t_seg)[i] == 0.0 else 1.0)(i)
+            g.direction = 1
+        else:
+            g = (lambda i: lambda tt, xx: zero_crossing_signals(tt, xx, d_hold, t_seg)[i])(i)
         g.terminal = True
         events.append(g)
     return events or None
@@ -254,9 +288,16 @@ def _zero_crossing_events(t_cur, x_cur, d_hold, t_seg):
 
 def integrate_interval(t, t_next, x, d_hold):
     """Integrate from t to t_next, restarting the solver at each zero crossing."""
-    def solve(t0, t1, x0, events):
+    def solve(t0, t1, x0, events, start_side=None, end_side=None):
+        def rhs(tt, xx):
+            if start_side is not None and tt == t0:
+                tt = start_side
+            if end_side is not None and tt == t1:
+                tt = end_side
+            return compute_derivatives(tt, xx, d_hold, t)
+
         sol = solve_ivp(
-            lambda tt, xx: compute_derivatives(tt, xx, d_hold, t),
+            rhs,
             (t0, t1),
             x0,
             method=SOLVER,
@@ -278,15 +319,25 @@ def integrate_interval(t, t_next, x, d_hold):
             x_cur = sol.y[:, -1].copy()
             break
         t_event = sol.t[-1]
-        eps = 1e-12 * max(1.0, abs(t_event))
-        # The step that found the crossing already used inputs from after it:
-        # integrate again up to just before the crossing.
-        if t_event - eps > t_cur:
-            x_cur = solve(t_cur, t_event - eps, x_cur, None).y[:, -1].copy()
+        if not (t_cur <= t_event <= t_next):
+            raise SimulationError("solver returned an invalid zero crossing time")
+        # Re-integrate through the accepted event, using the left-side time
+        # for an endpoint derivative. Do not accept the locator's trial state
+        # across a discontinuity, or remove elapsed time near the root.
+        if t_event > t_cur:
+            before = math.nextafter(t_event, t_cur)
+            x_cur = solve(t_cur, t_event, x_cur, None, end_side=before).y[:, -1].copy()
         else:
             x_cur = sol.y[:, -1].copy()
-        t_cur = t_event + eps
-        if t_cur >= t_next:
+        if t_event == t_next:
+            break
+        # Advance by exactly one representable instant, integrating the state
+        # over that interval with the right-side time at the initial endpoint.
+        # No distinct representable sample lies between these endpoints.
+        after = math.nextafter(t_event, t_next)
+        x_cur = solve(t_event, after, x_cur, None, start_side=after).y[:, -1].copy()
+        t_cur = after
+        if t_cur == t_next:
             break
     else:
         raise SimulationError(f"too many zero crossings between t={t!r} and t={t_next!r}")
@@ -299,28 +350,40 @@ def simulate():
     d = np.array(D0, dtype=float)
     times = []
     rows = []
-    points = major_time_points()
-    for i, (t, is_output, hits) in enumerate(points):
-        y = compute_outputs(t, x, d, t, hits)
-        if is_output:
-            times.append(t)
-            rows.append(log_values(y))
-        if hits:
-            d = update_discrete_states(t, x, d, y, hits)
-        if i + 1 < len(points) and NUM_CONT_STATES > 0:
-            t_next = points[i + 1][0]
-            d_hold = d
-            if SOLVER in FIXED_METHODS:
-                x = fixed_step(
-                    lambda tt, xx: compute_derivatives(tt, xx, d_hold, t),
-                    t,
-                    t_next - t,
-                    x,
-                    SOLVER,
-                )
-            elif SOLVER != "discrete":
-                x = integrate_interval(t, t_next, x, d_hold)
-    return np.array(times, dtype=float), np.array(rows, dtype=float).reshape(len(times), len(LOG_CHANNELS))
+    delay_keys = globals().get("_DELAY_TIME_KEYS")
+    points = major_time_points(exact=delay_keys is not None)
+    try:
+        for i, point in enumerate(points):
+            t, is_output, hits = point[:3]
+            if delay_keys is not None:
+                delay_keys.clear()
+                delay_keys[t] = point[3]
+                if i + 1 < len(points):
+                    next_point = points[i + 1]
+                    delay_keys[next_point[0]] = next_point[3]
+            y = compute_outputs(t, x, d, t, hits)
+            if is_output:
+                times.append(t)
+                rows.append(log_values(y))
+            if hits:
+                d = update_discrete_states(t, x, d, y, hits)
+            if i + 1 < len(points) and NUM_CONT_STATES > 0:
+                t_next = points[i + 1][0]
+                d_hold = d
+                if SOLVER in FIXED_METHODS:
+                    x = fixed_step(
+                        lambda tt, xx: compute_derivatives(tt, xx, d_hold, t),
+                        t,
+                        t_next - t,
+                        x,
+                        SOLVER,
+                    )
+                elif SOLVER != "discrete":
+                    x = integrate_interval(t, t_next, x, d_hold)
+        return np.array(times, dtype=float), np.array(rows, dtype=float).reshape(len(times), len(LOG_CHANNELS))
+    finally:
+        if delay_keys is not None:
+            delay_keys.clear()
 
 
 def _format_number(value):

@@ -1,8 +1,10 @@
 //! Python discovery and environment check.
+use crate::pipe::{child_pipes, wait_for_drains, DrainEnd};
 use crate::process::kill_tree;
 use crate::types::*;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::{atomic::AtomicBool, Arc};
 use std::time::{Duration, Instant};
 
 /// Hides console windows on Windows.
@@ -81,23 +83,24 @@ fn run_capture(
         cmd.process_group(0);
     }
     let mut child = cmd.spawn().ok()?;
-    let out = child
-        .stdout
-        .take()
-        .map(|s| std::thread::spawn(move || read_all(s)));
-    let err = child
-        .stderr
-        .take()
-        .map(|s| std::thread::spawn(move || read_all(s)));
     let started = Instant::now();
+    let drain_cancel = Arc::new(AtomicBool::new(false));
+    let (stdout, stderr) = match child_pipes(&mut child, &drain_cancel) {
+        Ok(pipes) => pipes,
+        Err(_) => {
+            if matches!(child.try_wait(), Ok(None)) {
+                kill_tree(&mut child);
+            }
+            return None;
+        }
+    };
+    let out = stdout.map(|s| std::thread::spawn(move || read_all(s)));
+    let err = stderr.map(|s| std::thread::spawn(move || read_all(s)));
     let status = loop {
         match child.try_wait() {
             Ok(Some(st)) => break Some(st),
             Ok(None) => {}
-            Err(_) => {
-                kill_tree(&mut child);
-                break None;
-            }
+            Err(_) => break None,
         }
         if started.elapsed() > timeout {
             kill_tree(&mut child);
@@ -105,12 +108,25 @@ fn run_capture(
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    let drain_end = wait_for_drains(
+        || {
+            out.as_ref().is_none_or(|h| h.is_finished())
+                && err.as_ref().is_none_or(|h| h.is_finished())
+        },
+        started,
+        Some(timeout),
+        None,
+        &drain_cancel,
+    );
     let stdout = out
         .map(|h| h.join().unwrap_or_default())
         .unwrap_or_default();
     let stderr = err
         .map(|h| h.join().unwrap_or_default())
         .unwrap_or_default();
+    if drain_end != DrainEnd::Complete {
+        return None;
+    }
     let status = status?;
     Some((status.code().unwrap_or(-1), stdout, stderr))
 }
@@ -177,6 +193,19 @@ pub fn check_environment(env: &PythonEnv) -> Result<EnvReport, RunnerError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn probe_does_not_wait_for_inherited_output_handles() {
+        let env = discover_python(&RunnerConfig::default()).expect("python");
+        let mut args = env.prefix_args;
+        args.extend([
+            "-c".into(),
+            "import subprocess,sys; subprocess.Popen([sys.executable,'-c','import time; time.sleep(2)']); print('parent exited')".into(),
+        ]);
+        let start = Instant::now();
+        assert!(run_capture(&env.program, &args, Duration::from_millis(600)).is_none());
+        assert!(start.elapsed() < Duration::from_millis(1600));
+    }
+
     #[test]
     fn pure() {
         assert_eq!(parse_version("3.12.1"), Some((3, 12, 1)));

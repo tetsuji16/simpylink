@@ -1,4 +1,5 @@
 //! Child process execution.
+use crate::pipe::{child_pipes, wait_for_drains, DrainEnd};
 use crate::python::no_window;
 use crate::types::*;
 use std::collections::VecDeque;
@@ -342,7 +343,9 @@ impl RunHandle {
         Self::start_with_timeout(env, script, out_dir, None)
     }
 
-    /// Starts the script.
+    /// Starts the script. The timeout includes output draining after backend exit.
+    /// With no timeout, inherited output handles have a 500 ms post-exit grace;
+    /// a lingering pipe is reported as failure with the output collected so far.
     pub fn start_with_timeout(
         env: &PythonEnv,
         script: &Path,
@@ -386,8 +389,16 @@ impl RunHandle {
         let started = Instant::now();
         let events = Arc::new(EventQueue::new());
         events.push_control(RunEvent::Started);
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
+        let drain_cancel = Arc::new(AtomicBool::new(false));
+        let (stdout, stderr) = match child_pipes(&mut child, &drain_cancel) {
+            Ok(pipes) => pipes,
+            Err(error) => {
+                if matches!(child.try_wait(), Ok(None)) {
+                    kill_tree(&mut child);
+                }
+                return Err(RunnerError::Io(error));
+            }
+        };
         let out_events = events.clone();
         let out_thread = std::thread::spawn(move || {
             let mut all = RetainedLines::default();
@@ -439,9 +450,25 @@ impl RunHandle {
                 drop(guard);
                 std::thread::sleep(Duration::from_millis(20));
             };
+            let drain_end = wait_for_drains(
+                || out_thread.is_finished() && err_thread.is_finished(),
+                started,
+                timeout,
+                Some(&s2),
+                &drain_cancel,
+            );
             let out = out_thread.join().unwrap_or_default();
             let err = err_thread.join().unwrap_or_default();
-            let status = status_from(code, &err, s2.load(Ordering::SeqCst), timed_out);
+            let stopped = s2.load(Ordering::SeqCst);
+            timed_out |= drain_end == DrainEnd::TimedOut;
+            let status = if drain_end == DrainEnd::Incomplete && !stopped {
+                RunStatus::Failed {
+                    exit_code: code,
+                    message: "child exited but inherited output pipes remained open".into(),
+                }
+            } else {
+                status_from(code, &err, stopped, timed_out)
+            };
             finished_events.push_control(RunEvent::Finished(RunOutcome {
                 status,
                 stdout: out,
@@ -506,7 +533,9 @@ impl RunHandle {
             Err(p) => p.into_inner(),
         };
         if let Some(c) = guard.as_mut() {
-            kill_tree(c);
+            if matches!(c.try_wait(), Ok(None)) {
+                kill_tree(c);
+            }
         }
     }
 
@@ -527,8 +556,7 @@ impl Drop for RunHandle {
         let Some(child) = guard.as_mut() else {
             return;
         };
-        let already_exited = matches!(child.try_wait(), Ok(Some(_)));
-        if !already_exited {
+        if matches!(child.try_wait(), Ok(None)) {
             kill_tree(child);
         }
     }
@@ -557,6 +585,46 @@ pub fn run_blocking(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn stop_after_direct_exit_cancels_pending_output_drain() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("parent.py");
+        std::fs::write(&script, "import subprocess,sys\nsubprocess.Popen([sys.executable,'-c','import time; time.sleep(2)'])\nprint('parent exited', flush=True)\n").unwrap();
+        let env = crate::discover_python(&RunnerConfig::default()).unwrap();
+        let mut handle =
+            RunHandle::start_with_timeout(&env, &script, dir.path(), Some(Duration::from_secs(3)))
+                .unwrap();
+        // Inspect only this handle's own child, and establish that its direct
+        // process already exited before invoking stop. The synthetic holder
+        // of its pipes exits naturally after two seconds.
+        let started = Instant::now();
+        loop {
+            let exited = {
+                let mut guard = handle.child.lock().unwrap();
+                matches!(guard.as_mut().unwrap().try_wait(), Ok(Some(_)))
+            };
+            if exited {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(1));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let stopped = Instant::now();
+        handle.stop();
+        loop {
+            assert!(
+                stopped.elapsed() < Duration::from_millis(1200),
+                "stop did not cancel drain"
+            );
+            if let Some(RunEvent::Finished(outcome)) = handle.wait_event(Duration::from_millis(50))
+            {
+                assert_eq!(outcome.status, RunStatus::Stopped);
+                break;
+            }
+        }
+    }
+
     use super::*;
 
     fn handle_on(events: Arc<EventQueue>) -> RunHandle {

@@ -53,7 +53,7 @@
 1. 名前が不正なものを `invalid variable name` で報告。
 2. 各定義の `identifiers()` を求め、定義内の名前への依存グラフを作る（定義に無い名前は依存とみなさない＝評価時に unknown identifier になる）。
 3. Kahn 法（名前の辞書順で決定的）で評価順を決め、順に `parse_value_in`。
-4. 循環に入った変数はすべて `cyclic definition (a -> b -> a)`（循環の最小名から辿る）。循環に依存する変数は `depends on an invalid variable 'a'`。
+4. 循環に入った変数はすべて `cyclic definition (a -> b -> a)`（強連結成分の最小名から実在する閉路を辿る。長い閉路は途中を省略し辺数を示す。長い変数名は診断表示のみ省略する）。循環に依存する変数は `depends on an invalid variable 'a'`。
 5. 評価エラーは `VariableError{name, message: ExprError の表示}`。エラーは名前順。1つでもエラーがあれば `Err`。
 
 ### 1.4 評価を使う箇所
@@ -93,22 +93,23 @@ MODEL_VARIABLES = {
 
 ## 2. 固定ステップソルバー（#99）
 
-### 2.1 データ（骨格で実装済み）
+### 2.1 データ（実装済み）
 - `SolverKind::{FixedDiscrete, Ode1, Ode2, Ode3, Ode4, Ode5}`、`is_fixed_step()`、`simulink_name()`、`SimConfig::fixed_step: Option<f64>`（None = auto）、`IrConfig::fixed_step`。
 - `solver_method()`：`"discrete" | "ode1" … "ode5"`。
-- 骨格の compile は固定ステップを `E_UNSUPPORTED_FEATURE`（`solver '…' is not implemented yet`）で拒否する。
+- compile は固定ステップ5種類と FixedDiscrete を受理し、§2.2 に従い検証する。
 
 ### 2.2 刻み幅の決定（compile）
-- `fixed_step = Some(h)`：`h > 0` かつ `h <= stop - start`、でなければ `E_INVALID_CONFIG`。
-- `None`（auto）：離散レートがあれば最小周期 `h = min(period)`、無ければ `h = (stop - start) / 50`（Simulink の既定の考え方。未検証）。
-- すべての離散レートの period と offset は h の整数倍（相対許容 1e-9）でなければ `E_SAMPLE_TIME`（`"sample time [Ts, off] of 'X' is not a multiple of the fixed step h"`）。
+- `fixed_step = Some(h)`：`h` が有限の正数で、最短往復10進表現で `h <= stop - start`、でなければ `E_INVALID_CONFIG`。
+- `None`（auto）：離散レートがあれば最小周期 `h = min(period)`、無ければ `h = (stop - start) / 50` を10進整数演算で求める（Simulink の既定の考え方。未検証）。実行時は範囲を正確な50分割とし、丸めで外部イベントに重なる自動積分点はイベントの正確な時刻に統合する。指定刻みや独立イベント間の時刻衝突はエラーのまま。自動刻みが正の有限値として表現できない場合は `E_INVALID_CONFIG`。
+- すべての離散レートの period と offset は評価済み有限値の最短往復10進表現を共通整数スケールに変換し、h の厳密な整数倍（許容誤差なし）でなければ `E_SAMPLE_TIME`（`"sample time [Ts, off] of 'X' is not a multiple of the fixed step h"`）。
 - `FixedDiscrete` で連続状態が 1 つ以上 → `E_INVALID_CONFIG`（`"the discrete solver cannot integrate continuous states; choose ode1..ode5"`）。
 - 決まった h を `IrConfig::fixed_step = Some(h)` に入れる（auto でも具体値）。
 
 ### 2.3 実行（固定ランタイムの改訂）
 - 生成ファイルの設定節に `FIXED_STEP = <h>`（可変ステップは `FIXED_STEP = None`）を **常に** 出す。→ 全ゴールデン（`tests/fixtures/expected/*.py`）に1行増える（設計変更による更新であり、期待値の根拠は本節）。
-- `major_time_points()`：`FIXED_STEP` が None でなければ、`{ START + k*h | k ≥ 0, START + k*h ≤ STOP }` の点を `"step"` 種別として追加。出力・固定刻み・離散ヒットの格子は設定値の十進表記から作り、各時刻を最後に一度だけ浮動小数点に変換する。格子上の時刻が厳密に一致する場合のみまとめ、出力には終了時刻も一度だけ含める。異なる時刻を浮動小数点で区別できない場合は、サンプルを黙って欠落させずにエラーとする。この契約は主要時刻の列挙に限り、各ブロック内部の判定許容誤差や、IRにおけるブレークポイント抽出は別途検証する。
-- `simulate()` の積分部分：`SOLVER in FIXED_METHODS`（`("ode1","ode2","ode3","ode4","ode5")`）なら `solve_ivp` の代わりに `x = fixed_step(f, t, t_next, x, SOLVER)`：区間長 `H = t_next - t` を1ステップとして Butcher 表で進める（主要時刻の間隔は h 以下なので、1 区間 = 1 ステップ）。`"discrete"` は積分しない。
+- `major_time_points()`：`FIXED_STEP` が None でなければ、`{ START + k*h | k ≥ 0, START + k*h ≤ STOP }` の点を `"step"` 種別として追加。出力・固定刻み・離散ヒットの格子は設定値の十進表記から作り、各時刻を最後に一度だけ浮動小数点に変換する。格子上の時刻が厳密に一致する場合のみまとめ、出力には終了時刻も一度だけ含める。指定刻みや独立イベントの異なる時刻を浮動小数点で区別できない場合は、サンプルを黙って欠落させずにエラーとする。ただし自動範囲50分割の積分点は §2.2 の規則で統合する。この契約は主要時刻の列挙に限り、各ブロック内部の判定許容誤差や、IRにおけるブレークポイント抽出は別途検証する。
+- 生成コードのランタイム format 1 を継続使用する（別 format 2 は不要）。固定ステップの積分は NumPy の明示ループで実行し、`solve_ivp` は呼ばない。生成ファイルの共通 SciPy import と既存ランナーの環境要件は維持する。
+- `simulate()` の積分部分：`SOLVER in FIXED_METHODS`（`("ode1","ode2","ode3","ode4","ode5")`）なら `solve_ivp` の代わりに `x = fixed_step(f, t, t_next - t, x, SOLVER)`：区間長 `H = t_next - t` を1ステップとして Butcher 表で進める（主要時刻の間隔は h 以下なので、1 区間 = 1 ステップ）。`"discrete"` は積分しない。
 - Butcher 表（係数はランタイムに定数として持つ）：
 
 | method | c | A（下三角、行ごと） | b |
@@ -128,6 +129,7 @@ MODEL_VARIABLES = {
 [9017/3168, −355/33, 46732/5247, 49/176, −5103/18656]
 [35/384, 0, 500/1113, 125/192, −2187/6784, 11/84]
 ```
+- #99 の確定期待値：dx/dt=1−x、x(0)=0、h=0.1、ode4 の10ステップで 1−x は各ステップ 72387/80000 倍となり、x(1)=1−(72387/80000)^10 ≈ 0.6321202255875016。解析的な差分値を `e2e_fixed_step.rs` の独立したオラクルとし、出力点は0,1のみ、実際の固定ステップ10回、solve_ivp未呼出を確認する。これは設計値との比較であり、ネイティブ Simulink R2026b 実測ではない。
 - 既知の差（互換表記「部分」）：Simulink の固定ステップでは出力は刻み時刻にしか存在しない。simpylink は OUTPUT_STEP の時刻とブレークポイントにも主要時刻を置くので、OUTPUT_STEP が h の倍数でない場合や Step の時刻が刻みにない場合は値がずれうる。
 
 ### 2.4 SLX・GUI
@@ -176,7 +178,7 @@ pub fn propagate_widths(model: &Model, conn: &Connectivity, lowered: &BTreeMap<B
 - 対象：連続サンプル時間に解決されたブロックのうち、`Saturate`（u−U, u−L）、`Switch`（判定式の左辺−右辺）、`Abs`（u）、`Signum`（u）、`RelationalOperator`（u1−u2）、`MinMax`（2 入力：u1−u2）、`DeadZone`（u−U, u−L）。
 - `SimConfig::zero_crossing: bool`（既定 true、format v2 の項目に追加。false のとき JSON に出す）。Model Settings にチェックボックス。
 - IR：`SimIr::zero_crossings: Vec<IrZeroCrossing { block_sid: BlockId, index: u32 }>`、生成 Python に `NUM_ZERO_CROSSINGS` と `def zero_crossing_signals(t, x, d, t_seg)`（`compute_outputs` を呼び、各 ZC 量のリストを返す）。0 個なら関数は出さず `NUM_ZERO_CROSSINGS = 0` のみ（ランタイム改訂でゴールデンに1行増える）。
-- ランタイム：`NUM_ZERO_CROSSINGS > 0` かつ可変ステップのとき、`solve_ivp(..., events=[g_0, …])`（各 `terminal = True`）。イベントが起きたら、その時刻・状態で区間を打ち切り、そこを新しい主要時刻（出力なし）として処理を続ける（`compute_outputs` → 次区間）。同一時刻での連続イベントは 1e-12 進めて再開（無限ループ防止、1 区間あたり最大 1000 回で `SimulationError`）。
+- ランタイム：`NUM_ZERO_CROSSINGS > 0` かつ可変ステップのとき、`solve_ivp(..., events=[g_0, …])`（各 `terminal = True`）。イベント位置から、その時刻まで左側の端点評価で再積分し、次の表現可能時刻へ右側の端点評価で積分して再開する（`math.nextafter`）。飛ばした時間を状態から欠落させない。イベントが区間終了点ならそこで終了し、同一時刻・繰返しイベントでも1区間あたり最大1000回で `SimulationError`。ゼロに留まる信号は離脱イベントで再有効化し、残り区間の交差監視を続ける。主要時刻のヒット、履歴書き込み、ログ、離散更新は増やさない。絶対時刻に依存したεによる時間飛ばしはしない。SciPyの根位置精度・表現可能な積分刻みの制約は残り、任意の状態依存イベントやネイティブSimulinkとの一致は未検証。
 - モード固定（Simulink の minor step でのモード保持）は **第2段**。第1段は「不連続の時刻を正確に打つ」まで。固定ステップでは使わない（Simulink と同じ）。
 
 ## 5. ブロック拡充・スカラー（#95）
@@ -205,6 +207,8 @@ pub fn propagate_widths(model: &Model, conn: &Connectivity, lowered: &BTreeMap<B
 ZeroOrderHold はスケジューラのヒット集合を出力計算と状態更新で共有し、該当レートのヒット時だけ入力を通す。ソルバーの中間段や出力だけの時刻では保存値を使い、時刻の許容誤差でヒットを再判定しない。
 
 時間ベース Pulse Generator は、周期・位相・幅の百分率から求めた正確な10進エッジをスケジューラと共有する。幅の百分率は浮動演算で先に100除算せず、立下りを正確に決める。立上りでオン、立下りでオフとし、積分中は区間左端の値を保持する。区間外の未来エッジが float の有限範囲を超えても、現在の有限時刻の評価を失敗させない。
+
+Transport Delay の履歴は主要時刻のスケジューラが生成した厳密な有理数キーを保持する。シミュレーション中は区間両端のキーだけを参照し、中間段で区間端と一致しない時刻は実浮動小数点の最短往復10進表現を使う。直接呼び出された主要時刻はスケジューラの単一時刻照会でキーを得る。遅延量はコンパイラが保持した10進表記から独立した時間量として取得し、区間端の時刻キーとは混同しない。遅延量を引いた照会時刻も厳密に求め、初期値の終了時刻、履歴の同一性と補間区間を許容誤差で曖昧にしない。異なる主要時刻はすべて記録し、同一時刻の再記録だけを置換する。ソルバー中間段では履歴を書き換えず、照会が記録済みの最新点を超える場合は従来通り最後の値を保持する。この保持は有限履歴に基づく近似であり、遅延微分方程式を連続履歴で厳密に解く保証ではない。古い履歴を削る際も補間に必要な直前点を残す。
 
 ## 6. Subsystem の残り（#91）
 

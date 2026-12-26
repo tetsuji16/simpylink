@@ -242,3 +242,97 @@ fn scheduler_metadata_uses_compiler_rate_and_offset_decimal_spelling() {
     assert!(source.contains("270323614415810.63: \"270323614415810.63\""));
     assert!(source.contains("1000000000000000"));
 }
+
+#[test]
+fn automatic_span_grid_direct_queries_preserve_authoritative_exact_keys() {
+    let mut m = load_fixture("first_order_lag");
+    m.config.start_time = 2.9821037503698467;
+    m.config.stop_time = 4.416319217118058;
+    m.config.output_step = 0.02868430933496423;
+    m.config.solver = sim_core::model::SolverKind::Ode4;
+    let ir = sim_ir::compile(&m).unwrap().ir;
+    assert!(ir.config.auto_span_step);
+    let code = generate(&ir, &CodegenOptions::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join(&code.file_name);
+    std::fs::write(&script, &code.source).unwrap();
+    let env = sim_runner::discover_python(&sim_runner::RunnerConfig::default()).unwrap();
+    let output = std::process::Command::new(&env.program)
+        .args(&env.prefix_args)
+        .arg("-c")
+        .arg(
+            r#"
+import runpy, sys
+from fractions import Fraction
+m = runpy.run_path(sys.argv[1])
+f = m['major_time_points']
+points = f(exact=True)
+start, stop = Fraction('2.9821037503698467'), Fraction('4.416319217118058')
+output = Fraction('0.02868430933496423')
+assert len(points) <= 101
+assert [p[3] for p in points if p[1]] == [start + k*output for k in range(50)] + [stop]
+assert all(f(p[0], exact=True) == [p] for p in points)
+assert points[-1][3] == stop
+"#,
+        )
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn automatic_subdivisions_choose_nearest_exact_tick_for_each_emitted_float() {
+    for start in [1e16, -1e16] {
+        for span in [2.0, 4.0, 6.0, 8.0] {
+            let mut m = load_fixture("const_integrator");
+            m.config.start_time = start;
+            m.config.stop_time = start + span;
+            m.config.output_step = span;
+            m.config.solver = sim_core::model::SolverKind::Ode4;
+            let ir = sim_ir::compile(&m).unwrap().ir;
+            let code = generate(&ir, &CodegenOptions::default()).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let script = dir.path().join(&code.file_name);
+            std::fs::write(&script, &code.source).unwrap();
+            let env = sim_runner::discover_python(&sim_runner::RunnerConfig::default()).unwrap();
+            let output = std::process::Command::new(&env.program)
+                .args(&env.prefix_args)
+                .args([
+                    "-c",
+                    r#"
+import runpy, sys
+from fractions import Fraction
+m = runpy.run_path(sys.argv[1])
+f = m['major_time_points']
+start = Fraction(m['START_TIME'])
+stop = Fraction(m['STOP_TIME'])
+mesh = [start + (stop - start) * k / 50 for k in range(51)]
+expected = []
+for value in sorted(set(map(float, mesh))):
+    # Output endpoints outrank automatic subdivisions; otherwise nearest
+    # exact rational subdivision wins, with earlier exact tick on a tie.
+    q = Fraction(value)
+    tick = min((t for t in mesh if float(t) == value), key=lambda t: (abs(t-q), t))
+    expected.append((value, q in (start, stop), (), tick))
+points = f(exact=True)
+assert points == expected, (points, expected)
+assert all(f(p[0], exact=True) == [p] for p in points)
+assert all(f(p[0]) == [p[:3]] for p in points)
+"#,
+                ])
+                .arg(script)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+}

@@ -44,13 +44,13 @@ pub enum CliCommand {
         /// Model JSON to simulate
         model: PathBuf,
         #[arg(long = "out-dir")]
-        /// Directory for the script and the result files
+        /// Directory for new result files (existing outputs are never overwritten)
         out_dir: PathBuf,
         #[arg(long)]
         /// Python interpreter to use (default: auto-detect)
         python: Option<PathBuf>,
         #[arg(long = "keep-script")]
-        /// Keep the generated script after the run
+        /// Publish the generated script too, without overwriting an existing file
         keep_script: bool,
         /// Give up after this many seconds (default: no limit)
         #[arg(long, value_parser = parse_timeout)]
@@ -153,6 +153,66 @@ fn channel_summary(c: &sim_runner::Channel) -> String {
     }
 }
 
+// Do not follow symlinks: even a dangling link already owns this name.
+fn require_new_outputs(directory: &Path, names: &[&str]) -> std::io::Result<()> {
+    for name in names {
+        let path = directory.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "output already exists: {}; choose a new --out-dir",
+                        path.display()
+                    ),
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+// Reject links and special files before any read (a FIFO would block outside
+// the runner timeout), and again before publishing the staged outputs.
+fn require_regular_outputs(stage: &Path, names: &[&str]) -> std::io::Result<()> {
+    for name in names {
+        let path = stage.join(name);
+        if !std::fs::symlink_metadata(&path)?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("staged output is not a regular file: {}", path.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
+// A fresh staging directory on the destination filesystem contains complete
+// validated bytes. Hard links publish each file atomically without replacing
+// an entry; the metadata is linked last. There is no portable atomic multi-file
+// commit into an existing directory. If a concurrent outside writer wins a
+// name, report any newly published files and never unlink a destination.
+fn publish_outputs(stage: &Path, directory: &Path, names: &[&str]) -> std::io::Result<()> {
+    require_new_outputs(directory, names)?;
+    require_regular_outputs(stage, names)?;
+    let mut published = Vec::new();
+    for name in names {
+        if let Err(error) = std::fs::hard_link(stage.join(name), directory.join(name)) {
+            return Err(std::io::Error::new(
+                error.kind(),
+                format!(
+                    "could not publish {} without overwriting: {error}; published by this run: [{}]; choose a new --out-dir",
+                    directory.join(name).display(), published.join(", ")
+                ),
+            ));
+        }
+        published.push(*name);
+    }
+    Ok(())
+}
+
 /// `simpylink run`.
 pub fn run_run(
     model: &Path,
@@ -180,12 +240,32 @@ pub fn run_run(
         eprintln!("error[E_IO]: {e}");
         return EXIT_IO_ERROR;
     }
-    let script = out_dir.join(&code.file_name);
+    let mut output_names = vec![sim_runner::results::RESULTS_CSV];
+    if keep_script {
+        output_names.push(code.file_name.as_str());
+    }
+    // Metadata is the final marker that this run's outputs are complete.
+    output_names.push(sim_runner::results::RESULTS_META);
+    if let Err(e) = require_new_outputs(out_dir, &output_names) {
+        eprintln!("error[E_IO]: {e}");
+        return EXIT_IO_ERROR;
+    }
+    let stage = match tempfile::Builder::new()
+        .prefix(".simpylink-run-")
+        .tempdir_in(out_dir)
+    {
+        Ok(stage) => stage,
+        Err(e) => {
+            eprintln!("error[E_IO]: cannot create private run staging directory: {e}");
+            return EXIT_IO_ERROR;
+        }
+    };
+    let script = stage.path().join(&code.file_name);
     if let Err(e) = std::fs::write(&script, &code.source) {
         eprintln!("error[E_IO]: {e}");
         return EXIT_IO_ERROR;
     }
-    let outcome = match run_blocking(&env, &script, out_dir, timeout) {
+    let outcome = match run_blocking(&env, &script, stage.path(), timeout) {
         Ok(o) => o,
         Err(e) => {
             eprintln!("error[E_RUN]: {e}");
@@ -217,13 +297,21 @@ pub fn run_run(
         eprintln!("error[E_RUN]: {:?}", outcome.status);
         return EXIT_RUN_FAILED;
     }
-    let r = match load_results(out_dir) {
+    if let Err(e) = require_regular_outputs(stage.path(), &output_names) {
+        eprintln!("error[E_RESULTS]: {e}");
+        return EXIT_RUN_FAILED;
+    }
+    let r = match load_results(stage.path()) {
         Ok(r) => r,
         Err(e) => {
             eprintln!("error[E_RESULTS]: {e}");
             return EXIT_RUN_FAILED;
         }
     };
+    if let Err(e) = publish_outputs(stage.path(), out_dir, &output_names) {
+        eprintln!("error[E_IO]: {e}");
+        return EXIT_IO_ERROR;
+    }
     println!(
         "simulation finished: {} samples, t = {} .. {}",
         r.time.len(),
@@ -234,9 +322,6 @@ pub fn run_run(
         println!("{}", channel_summary(c));
     }
     println!("results: {}", out_dir.join("results.csv").display());
-    if !keep_script {
-        let _removed = std::fs::remove_file(&script);
-    }
     EXIT_OK
 }
 
@@ -295,6 +380,39 @@ pub fn run_cli(cmd: &CliCommand) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concurrent_output_publications_do_not_mix_result_pairs() {
+        let root = tempfile::tempdir().unwrap();
+        let destination = root.path().join("output");
+        std::fs::create_dir(&destination).unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        let names = ["results.csv", "step_gain_scope.py", "results.meta.json"];
+        for (stage, bytes) in [(&a, b"run A"), (&b, b"run B")] {
+            std::fs::create_dir(stage).unwrap();
+            for name in names {
+                std::fs::write(stage.join(name), bytes).unwrap();
+            }
+        }
+        let barrier = std::sync::Barrier::new(2);
+        let (ra, rb) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| {
+                barrier.wait();
+                publish_outputs(&a, &destination, &names)
+            });
+            let b = scope.spawn(|| {
+                barrier.wait();
+                publish_outputs(&b, &destination, &names)
+            });
+            (a.join().unwrap(), b.join().unwrap())
+        });
+        assert_ne!(ra.is_ok(), rb.is_ok());
+        let expected = if ra.is_ok() { b"run A" } else { b"run B" };
+        for name in names {
+            assert_eq!(std::fs::read(destination.join(name)).unwrap(), expected);
+        }
+    }
 
     fn channel(values: Vec<f64>) -> sim_runner::Channel {
         sim_runner::Channel {

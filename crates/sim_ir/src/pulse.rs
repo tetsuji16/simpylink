@@ -1,22 +1,6 @@
 //! Exact decimal pulse breakpoint clipping and collision detection.
-use num_bigint::BigInt;
-struct Decimal {
-    coefficient: BigInt,
-    scale: u32,
-}
-impl Decimal {
-    fn from_float(value: f64) -> Self {
-        let text = value.to_string();
-        let scale = text
-            .split_once('.')
-            .map_or(0, |(_, frac)| frac.len() as u32);
-        let coefficient = text.replace('.', "").parse().expect("finite decimal");
-        Self { coefficient, scale }
-    }
-    fn at_scale(&self, scale: u32) -> BigInt {
-        &self.coefficient * BigInt::from(10u8).pow(scale - self.scale)
-    }
-}
+use crate::decimal::Decimal;
+
 const COLLISION: &str = "pulse edges cannot be represented as distinct simulation times";
 const TOO_MANY: &str = "too many pulse edges; increase the period or shorten the simulation";
 pub(crate) struct PulseBreakpoints {

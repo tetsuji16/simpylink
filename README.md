@@ -39,6 +39,8 @@ cargo run -p sim_app -- run tests/fixtures/models/step_gain_scope.json --out-dir
 cargo run -p sim_app -- codegen tests/fixtures/models/step_gain_scope.json -o step_gain_scope.py
 ```
 
+CLI `run` creates new result files only: use a new output directory for each run, or one where `results.csv` and `results.meta.json` do not already exist. The script and intermediate results are generated in a private staging directory. Existing files, including an identically named Python script, are not changed. `--keep-script` publishes the script too and refuses a name collision. The result files are published only after a successful, validated run using atomic no-replace hard links (the output filesystem must support them). Metadata is published last; if an external process races publication, the CLI reports any newly published files and never removes an existing destination.
+
 GUI: drag blocks from the Library Browser, drag from an output port to an input port to connect (Ctrl+drag or right-drag on a line to branch), double-click a block for parameters, **Ctrl+T / F5** to run, double-click a Scope to see the result. Set `SIMPYLINK_PYTHON` if Python 3.10+ is not found automatically.
 
 ## MCP サーバー（AI アシスタントから使う）

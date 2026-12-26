@@ -157,3 +157,42 @@ fn a_runaway_script_is_killed_by_the_timeout() {
         started.elapsed()
     );
 }
+
+// The direct Python process exits immediately; the child merely holds the two
+// inherited pipes open for two seconds, then exits naturally.
+const INHERITED_PIPES: &str = "import subprocess, sys
+subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])
+print('parent stdout', flush=True)
+print('parent stderr', file=sys.stderr, flush=True)
+";
+
+#[test]
+fn inherited_pipes_do_not_extend_requested_timeout() {
+    let d = tempfile::tempdir().unwrap();
+    let python = env();
+    let outcome = run_blocking(
+        &python,
+        &script(d.path(), INHERITED_PIPES),
+        d.path(),
+        Some(Duration::from_millis(600)),
+    )
+    .unwrap();
+    assert_eq!(outcome.status, RunStatus::TimedOut);
+    assert!(outcome.elapsed < Duration::from_millis(1600), "{outcome:?}");
+    assert!(outcome.stdout.iter().any(|line| line == "parent stdout"));
+    assert!(outcome.stderr.iter().any(|line| line == "parent stderr"));
+}
+
+#[test]
+fn inherited_pipes_without_deadline_are_reported_after_grace() {
+    let d = tempfile::tempdir().unwrap();
+    let python = env();
+    let outcome =
+        run_blocking(&python, &script(d.path(), INHERITED_PIPES), d.path(), None).unwrap();
+    assert!(
+        matches!(outcome.status, RunStatus::Failed { ref message, .. } if message.contains("inherited output pipes"))
+    );
+    assert!(outcome.elapsed < Duration::from_millis(1600), "{outcome:?}");
+    assert!(outcome.stdout.iter().any(|line| line == "parent stdout"));
+    assert!(outcome.stderr.iter().any(|line| line == "parent stderr"));
+}

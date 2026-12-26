@@ -116,3 +116,125 @@ fn quantity_sitting_on_zero_does_not_loop_forever() {
     let r = simulate_model(&m).unwrap();
     assert_close(&r.channels[0].values, &[0.0, 0.5, 1.0, 1.5, 2.0], 1e-9);
 }
+
+#[test]
+fn accepted_event_restart_preserves_elapsed_integral_at_large_absolute_times() {
+    // Equal switch arms isolate the time-integration contract: the derivative
+    // is exactly one even though the clock still trips a registered root.
+    // Check an internal event, an endpoint event, and a no-event control.
+    for start in [0.0_f64, 1e9, -1e9] {
+        for offset in [0.125, 0.25, 0.5] {
+            let mut m = load_fixture("switch_clock_integrator");
+            m.config.start_time = start;
+            m.config.stop_time = start + 0.25;
+            m.config.output_step = 0.25;
+            m.config.rel_tol = 1e-8;
+            m.config.abs_tol = 1e-10;
+            set(&mut m, "Constant", "Value", "1");
+            set(&mut m, "Switch", "Threshold", &(start + offset).to_string());
+            let src = source(&m);
+            assert!(src.contains("NUM_ZERO_CROSSINGS = 1\n"));
+            let r = simulate_model(&m).unwrap_or_else(|e| panic!("{start}, {offset}: {e}"));
+            assert_eq!(r.time, vec![start, start + 0.25]);
+            assert_close(&r.channels[0].values, &[0.0, 0.25], 1e-9);
+        }
+    }
+}
+
+#[test]
+fn clock_switch_event_integral_uses_correct_side_after_restart() {
+    // Unequal arms: dx/dt = 0 before the root and 1 after it.
+    // The absolute-time shift must not delete a physical part of the high interval.
+    for start in [0.0_f64, 1e9, -1e9] {
+        let mut m = load_fixture("switch_clock_integrator");
+        m.config.start_time = start;
+        m.config.stop_time = start + 0.25;
+        m.config.output_step = 0.25;
+        // A discontinuous derivative requires a representable error tolerance
+        // for SciPy at large absolute time. The independent value oracle
+        // below stays strict; this test does not assert arbitrary tolerances.
+        m.config.rel_tol = 1e-3;
+        m.config.abs_tol = 1e-5;
+        set(&mut m, "Switch", "Threshold", &(start + 0.125).to_string());
+        let r = simulate_model(&m).unwrap_or_else(|e| panic!("{start}: {e}"));
+        assert_eq!(r.time, vec![start, start + 0.25]);
+        // The root location at |t|=1e9 is limited by f64 representation.
+        assert_close(&r.channels[0].values, &[0.0, 0.125], 2e-6);
+    }
+}
+
+#[test]
+fn multiple_crossings_of_same_signal_are_not_suppressed_after_restart() {
+    let mut m = load_fixture("switch_clock_integrator");
+    m.config.stop_time = 2.0;
+    m.config.output_step = 2.0;
+    m.config.max_step = Some(0.025);
+    m.config.rel_tol = 1e-7;
+    m.config.abs_tol = 1e-9;
+    let clock = m
+        .root
+        .blocks
+        .iter_mut()
+        .find(|b| b.block_type == "Clock")
+        .unwrap();
+    clock.block_type = "Sin".into();
+    clock.name = "Sine".into();
+    clock.params = sim_core::library::spec("Sin")
+        .unwrap()
+        .params
+        .iter()
+        .map(|p| (p.name.to_string(), p.default.to_string()))
+        .collect();
+    clock
+        .params
+        .insert("Frequency".into(), (2.0 * std::f64::consts::PI).to_string());
+    clock.params.insert("Phase".into(), "0.3".into());
+    // A nonzero bias makes the represented control exactly equal to the
+    // threshold for several adjacent times near a mathematical root.
+    clock.params.insert("Amplitude".into(), "0.1".into());
+    clock.params.insert("Bias".into(), "1".into());
+    set(&mut m, "Switch", "Threshold", "1");
+    let r = simulate_model(&m).unwrap();
+    // Two complete periods have one unit of positive time, independent of phase.
+    assert_close(&r.channels[0].values, &[0.0, 1.0], 2e-6);
+
+    // An adaptive solver can approximate the integral even with most of the
+    // crossings missing. Independently observe actual terminal root locations.
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("model.py");
+    std::fs::write(&script, source(&m)).unwrap();
+    let env = sim_runner::discover_python(&sim_runner::RunnerConfig::default()).unwrap();
+    let result = std::process::Command::new(&env.program)
+        .args(&env.prefix_args)
+        .arg("-c")
+        .arg(
+            r#"
+import math, runpy, sys
+m = runpy.run_path(sys.argv[1])
+g = m['simulate'].__globals__
+original = g['solve_ivp']
+roots = []
+departures = []
+def observed(*args, **kwargs):
+    sol = original(*args, **kwargs)
+    if sol.status == 1:
+        for event, times in zip(kwargs['events'], sol.t_events):
+            (departures if getattr(event, 'direction', 0.0) == 1 else roots).extend(times)
+    return sol
+g['solve_ivp'] = observed
+m['simulate']()
+expected = [(k * math.pi - 0.3) / (2 * math.pi) for k in range(1, 5)]
+assert len(roots) == len(expected), (roots, departures)
+assert all(abs(a-b) < 1e-9 for a,b in zip(roots,expected)), (roots, expected)
+assert departures, (roots, departures)
+"#,
+        )
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
