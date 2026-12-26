@@ -34,6 +34,11 @@ pub struct ParamDialogState {
     pub block: BlockId,
     /// Window title.
     pub title: String,
+    /// Editable block display name. LF is significant and never normalized.
+    pub display_name: String,
+    original_name: String,
+    /// Name validation error, when the draft would be rejected.
+    pub name_error: Option<String>,
     /// Block type, shown in the header.
     pub block_type: String,
     /// Block description, shown in the header.
@@ -74,6 +79,9 @@ impl ParamDialogState {
             path: path.clone(),
             block,
             title: format!("Block Parameters: {}", b.name),
+            display_name: b.name.clone(),
+            original_name: b.name.clone(),
+            name_error: None,
             block_type: b.block_type.clone(),
             description: s.description.into(),
             fields,
@@ -157,9 +165,54 @@ impl ParamDialogState {
         }
         None
     }
+    /// Edits the name, preserving its exact spelling and line breaks.
+    pub fn set_display_name(&mut self, name: String, model: &Model) {
+        self.display_name = name;
+        self.refresh_name_conflicts(model);
+    }
+
+    /// Refreshes the owner name and exact sibling conflicts from the live model.
+    /// A modeless dialog can stay open across Undo/Redo and toolbar commands.
+    pub fn refresh_name_conflicts(&mut self, model: &Model) {
+        let Some(system) = model.system(&self.path) else {
+            self.name_error = Some("block's system no longer exists".into());
+            return;
+        };
+        let Some(block) = system.block(self.block) else {
+            self.name_error = Some("block no longer exists".into());
+            return;
+        };
+        if block.name != self.original_name {
+            if self.display_name != self.original_name {
+                self.name_error = Some(
+                    "block name changed while editing; cancel or restore the original draft".into(),
+                );
+                return;
+            }
+            // No pending name edit: track Undo/Redo or another command without
+            // turning a stale display into an accidental rename on Apply.
+            self.original_name = block.name.clone();
+            self.display_name = block.name.clone();
+            self.title = format!("Block Parameters: {}", block.name);
+        }
+        self.name_error = if self.display_name == self.original_name {
+            None
+        } else if let Some(message) = sim_core::validate::block_name_error(&self.display_name) {
+            Some(message.into())
+        } else if system
+            .blocks
+            .iter()
+            .any(|sibling| sibling.sid != self.block && sibling.name == self.display_name)
+        {
+            Some("block name already used in this system".into())
+        } else {
+            None
+        };
+    }
+
     /// True if any field is invalid.
     pub fn has_errors(&self) -> bool {
-        self.fields.iter().any(|f| f.error.is_some())
+        self.name_error.is_some() || self.fields.iter().any(|f| f.error.is_some())
     }
     /// Changed fields.
     pub fn changed(&self) -> Vec<(String, Option<String>)> {
@@ -169,36 +222,51 @@ impl ParamDialogState {
             .map(|f| (f.name.clone(), Some(f.value.clone())))
             .collect()
     }
+    fn changed_command(&self) -> Option<Command> {
+        let mut commands = Vec::new();
+        if self.display_name != self.original_name {
+            commands.push(Command::RenameBlock {
+                path: self.path.clone(),
+                block: self.block,
+                name: self.display_name.clone(),
+            });
+        }
+        let params = self.changed();
+        if !params.is_empty() {
+            commands.push(Command::SetParams {
+                path: self.path.clone(),
+                block: self.block,
+                params,
+            });
+        }
+        match commands.len() {
+            0 => None,
+            1 => commands.pop(),
+            _ => Some(Command::Batch {
+                label: "Block parameters and name".into(),
+                commands,
+            }),
+        }
+    }
+
     /// Button press.
     pub fn press(&mut self, button: DialogButton) -> DialogOutcome {
         match button {
             DialogButton::Cancel => DialogOutcome::Close,
             _ if self.has_errors() => DialogOutcome::KeepOpen,
-            DialogButton::Ok => {
-                let ch = self.changed();
-                if ch.is_empty() {
-                    DialogOutcome::Close
-                } else {
-                    DialogOutcome::CloseAndExecute(Command::SetParams {
-                        path: self.path.clone(),
-                        block: self.block,
-                        params: ch,
-                    })
-                }
-            }
+            DialogButton::Ok => self
+                .changed_command()
+                .map_or(DialogOutcome::Close, DialogOutcome::CloseAndExecute),
             DialogButton::Apply => {
-                let ch = self.changed();
-                if ch.is_empty() {
+                let Some(command) = self.changed_command() else {
                     return DialogOutcome::KeepOpen;
-                }
+                };
                 for f in &mut self.fields {
                     f.original = f.value.clone();
                 }
-                DialogOutcome::Execute(Command::SetParams {
-                    path: self.path.clone(),
-                    block: self.block,
-                    params: ch,
-                })
+                self.original_name = self.display_name.clone();
+                self.title = format!("Block Parameters: {}", self.display_name);
+                DialogOutcome::Execute(command)
             }
         }
     }

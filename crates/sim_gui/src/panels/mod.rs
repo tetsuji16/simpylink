@@ -272,6 +272,7 @@ pub fn param_dialog(ctx: &egui::Context, st: &mut AppState) {
     let Some(d) = st.param_dialog.as_mut() else {
         return;
     };
+    d.refresh_name_conflicts(&st.doc.model);
     let mut pressed = None;
     let mut open = true;
     egui::Window::new(&d.title)
@@ -284,6 +285,18 @@ pub fn param_dialog(ctx: &egui::Context, st: &mut AppState) {
                 ui.label(RichText::new(&d.description).italics());
                 ui.separator();
             }
+            ui.label("Block name");
+            let mut name = d.display_name.clone();
+            if ui
+                .add(egui::TextEdit::multiline(&mut name).desired_rows(2))
+                .changed()
+            {
+                d.set_display_name(name, &st.doc.model);
+            }
+            if let Some(error) = &d.name_error {
+                ui.label(RichText::new(error).color(ERR));
+            }
+            ui.separator();
             let n = d.fields.len();
             for i in 0..n {
                 let f = &d.fields[i];

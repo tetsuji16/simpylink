@@ -334,15 +334,22 @@ impl AppState {
         let Some(d) = self.param_dialog.as_mut() else {
             return;
         };
+        d.refresh_name_conflicts(&self.doc.model);
+        let draft = d.clone();
         match d.press(b) {
             DialogOutcome::KeepOpen => {}
             DialogOutcome::Close => self.param_dialog = None,
             DialogOutcome::CloseAndExecute(c) => {
-                self.param_dialog = None;
-                self.execute(c);
+                if self.execute(c) {
+                    self.param_dialog = None;
+                } else {
+                    self.param_dialog = Some(draft);
+                }
             }
             DialogOutcome::Execute(c) => {
-                self.execute(c);
+                if !self.execute(c) {
+                    self.param_dialog = Some(draft);
+                }
             }
         }
     }
