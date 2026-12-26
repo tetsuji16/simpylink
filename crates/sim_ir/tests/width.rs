@@ -366,3 +366,52 @@ fn vector_initial_condition_sets_the_state_count() {
     let ir = sim_ir::compile(&m).unwrap().ir;
     assert_eq!(ir.num_cont_states, 2);
 }
+
+#[test]
+fn scalar_default_in_undetermined_algebraic_loop_keeps_normal_diagnostic() {
+    // A scalar solution of the width equations exists, but the algebraic loop
+    // is a separate scheduling error; width inference must not replace it.
+    let m = model(vec![blk(1, "Gain", &[("Gain", "2")])], &[(1, 1, 1, 1)]);
+    assert_eq!(w(&m, 1, 1), 1);
+    assert_eq!(
+        code(&m),
+        vec![sim_core::diag::codes::E_ALGEBRAIC_LOOP.to_string()]
+    );
+}
+
+#[test]
+fn scalar_fallback_propagates_to_mux_and_both_demux_outputs() {
+    let m = model(
+        vec![
+            blk(1, "Scope", &[("NumInputPorts", "2")]),
+            blk(2, "Demux", &[("Outputs", "2")]),
+            blk(3, "Mux", &[("Inputs", "2")]),
+            blk(
+                4,
+                "Delay",
+                &[
+                    ("DelayLength", "1"),
+                    ("InitialCondition", "0"),
+                    ("SampleTime", "0.5"),
+                ],
+            ),
+            blk(5, "Sum", &[("Inputs", "+-")]),
+            blk(6, "Constant", &[("Value", "2")]),
+        ],
+        &[
+            (6, 1, 5, 1),
+            (5, 1, 4, 1),
+            (4, 1, 5, 2),
+            (6, 1, 3, 1),
+            (4, 1, 3, 2),
+            (3, 1, 2, 1),
+            (2, 1, 1, 1),
+            (2, 2, 1, 2),
+        ],
+    );
+    let widths = widths(&m).unwrap();
+    assert_eq!(widths[&pr(3, 1)], 2);
+    assert_eq!(widths[&pr(2, 1)], 1);
+    assert_eq!(widths[&pr(2, 2)], 1);
+    assert!(code(&m).is_empty());
+}
