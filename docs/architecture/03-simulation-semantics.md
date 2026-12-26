@@ -197,6 +197,10 @@ pub struct IrLog { pub name: String, pub block_sid: BlockId, pub port: u32, pub 
 - パラメータ定数名 = `var_base.to_uppercase() + "_" + 定数サフィックス`。定数サフィックスはブロックごとに Issue で指定（例：Gain → `GAIN`、Step → `TIME`/`BEFORE`/`AFTER`）。
 - ログ名：Scope は `"{name}/{port}"`、Outport は `"{name}"`。名前中の `,` `"` 改行は `_` に置換。
 
+## 8.1. 1-D Lookup Table の数値計算（#340）
+
+有限の scalar double 入力を対象に、Linear point-slope / Linear Lagrange の補間・Linear 外挿は既に binary64 へ変換された点を正確な有理数として扱い、アフィン式の最終値を一度だけ binary64 に丸める。From Workspace と係数計算を共有し、中間演算だけのオーバーフローやアンダーフローを避ける。共通分母の整数係数を有限個（4096）キャッシュし、各クエリは整数比の除算で丸める（クエリごとの有理数の約分を不要にする）。最終値が真に表現範囲を超える Lookup 結果は符号付き無限大とする。From Workspace は従来どおり有限値を要求する。ブレークポイントと一致する入力には対応する表の値を（ゼロの符号も含め）直接返し、一致しない有限アフィン計算で数学的にゼロとなる値は正のゼロに丸める。負の非ゼロ値がアンダーフローした場合は負のゼロを維持する。Nearest は正確な中点以上となる最小の binary64 を閾値として有限個（4096）キャッシュし、比較する（同距離なら上側）。Flat、Above、Clip、非有限入力については従来の範囲・処理を維持する。この契約は [1-D Lookup Table の公開仕様](https://www.mathworks.com/help/simulink/slref/1dlookuptable.html) と #173 の実装範囲に基づく数値計算上の保証であり、R2026b 実機の丸め順序との一致や多次元・固定小数点の対応を意味しない。
+
 ## 9. 参照（R2026b ドキュメント、ブロック仕様の出典）
 - Step：https://www.mathworks.com/help/simulink/slref/step.html
 - Integrator：https://www.mathworks.com/help/simulink/slref/integrator.html
