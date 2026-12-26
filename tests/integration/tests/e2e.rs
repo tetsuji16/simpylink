@@ -129,9 +129,10 @@ fn discrete() {
     );
     let mut m = load_fixture("accumulator");
     set(&mut m, 3, "SampleTime", "[1, 0.5]");
+    // Hits are at .5, 1.5, ...; integer output times see the held last-hit value.
     assert_close(
         &simulate_model(&m).unwrap().channels[0].values,
-        &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+        &[0.0, 0.0, 1.0, 2.0, 3.0, 4.0],
         1e-12,
     );
     let mut m = load_fixture("accumulator");
@@ -147,7 +148,7 @@ fn discrete() {
     m.config.output_step = 0.25;
     assert_close(
         &simulate_model(&m).unwrap().channels[0].values,
-        &[1.0, 1.5, 1.5, 2.0, 2.0, 2.5, 2.5, 3.0, 3.0],
+        &[1.0, 1.0, 1.5, 1.5, 2.0, 2.0, 2.5, 2.5, 3.0],
         1e-12,
     );
     let mut m = load_fixture("dti_constant");
@@ -171,9 +172,11 @@ fn pid_and_feedback() {
     let (t, y) = ch("pi_loop", "Scope/1");
     let exact: Vec<f64> = t.iter().map(|t| 1.0 - (-t).exp()).collect();
     assert_close(&y, &exact, 1e-5);
+    // Despite the fixture name, feedback is a Unit Delay, not a ZOH:
+    // x[n+1] = x[n] + 0.5 * (1 - x[n-1]), x[-1] = x[0] = 0.
     assert_close(
         &ch("hybrid_zoh_loop", "Scope/1").1,
-        &[0.0, 0.5, 0.75, 0.875, 0.9375],
+        &[0.0, 0.5, 1.0, 1.25, 1.25],
         1e-7,
     );
 }

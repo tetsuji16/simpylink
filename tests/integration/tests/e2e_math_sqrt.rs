@@ -384,32 +384,48 @@ fn ramp_through_sqrt(sample_time: Option<&str>) -> Model {
 }
 
 #[test]
-fn sqrt_explicit_sampling_without_output_hold_is_rejected() {
-    use sim_core::diag::codes::E_UNSUPPORTED_FEATURE;
-    for value in ["0.5", "[0.5, 0.125]", "inf"] {
-        let m = ramp_through_sqrt(Some(value));
-        let assert_rejected = |model: &Model| {
-            let failure = sim_ir::compile(model).unwrap_err();
-            assert!(
-                failure
-                    .diagnostics
-                    .iter()
-                    .any(|d| d.code == E_UNSUPPORTED_FEATURE
-                        && d.message.contains("SampleTime")
-                        && d.location.block == Some(BlockId(2))),
-                "{value}: {:?}",
-                failure.diagnostics
-            );
+fn sqrt_explicit_discrete_sampling_holds_output_and_preserves_slx_timing() {
+    for (value, start, stop, expected_time, expected) in [
+        (
+            "0.5",
+            0.0,
+            0.5,
+            vec![0.0, 0.25, 0.5],
+            vec![0.0, 0.0, 0.5_f64.sqrt()],
+        ),
+        (
+            "[0.5, 0.125]",
+            0.125,
+            0.625,
+            vec![0.125, 0.375, 0.625],
+            vec![0.125_f64.sqrt(), 0.125_f64.sqrt(), 0.625_f64.sqrt()],
+        ),
+        ("[0.5, 0.25]", 0.25, 0.5, vec![0.25, 0.5], vec![0.5, 0.5]),
+    ] {
+        let mut m = ramp_through_sqrt(Some(value));
+        m.config.start_time = start;
+        m.config.stop_time = stop;
+        let assert_waveform = |model: &Model| {
+            let result = simulate_model(model).unwrap();
+            assert_eq!(result.time, expected_time);
+            assert_eq!(result.channels.len(), 1);
+            assert_close(&result.channels[0].values, &expected, 1e-12);
         };
-        assert_rejected(&m);
+        assert_waveform(&m);
+        let ir = sim_ir::compile(&m).unwrap().ir;
+        let sqrt = ir.blocks.iter().find(|b| b.sid == BlockId(2)).unwrap();
+        assert!(sqrt.held_output.is_some());
+        assert_eq!(ir.num_disc_states, 0);
+        assert_eq!(ir.num_held_outputs, 1);
         let bytes = sim_slx::write_slx_bytes(&m, None).unwrap();
         let imported = sim_slx::read_slx_bytes(&bytes, "sqrt_sample_time").unwrap();
         for preserved in [Some(&imported.preserved), None] {
             let bytes = sim_slx::write_slx_bytes(&imported.model, preserved).unwrap();
-            let reopened = sim_slx::read_slx_bytes(&bytes, "sqrt_sample_time").unwrap();
+            let mut reopened = sim_slx::read_slx_bytes(&bytes, "sqrt_sample_time")
+                .unwrap()
+                .model;
             assert_eq!(
                 reopened
-                    .model
                     .root
                     .block(BlockId(2))
                     .unwrap()
@@ -418,9 +434,43 @@ fn sqrt_explicit_sampling_without_output_hold_is_rejected() {
                     .map(String::as_str),
                 Some(value)
             );
-            assert_rejected(&reopened.model);
+            reopened.config.start_time = m.config.start_time;
+            reopened.config.stop_time = m.config.stop_time;
+            reopened.config.output_step = m.config.output_step;
+            assert_waveform(&reopened);
         }
     }
+}
+
+#[test]
+fn sqrt_without_initial_hit_is_rejected() {
+    use sim_core::diag::codes::E_UNSUPPORTED_FEATURE;
+    for value in ["[0.5, 0.125]", "[0.5, 0.25]"] {
+        let m = ramp_through_sqrt(Some(value));
+        let failure = sim_ir::compile(&m).unwrap_err();
+        assert!(failure.diagnostics.iter().any(|d| {
+            d.code == E_UNSUPPORTED_FEATURE
+                && d.message.contains("initial sample hit")
+                && d.location.block == Some(BlockId(2))
+        }));
+    }
+}
+
+#[test]
+fn sqrt_explicit_constant_sampling_is_rejected_clearly() {
+    use sim_core::diag::codes::E_UNSUPPORTED_FEATURE;
+    let m = ramp_through_sqrt(Some("inf"));
+    let failure = sim_ir::compile(&m).unwrap_err();
+    assert!(
+        failure
+            .diagnostics
+            .iter()
+            .any(|d| d.code == E_UNSUPPORTED_FEATURE
+                && d.message.contains("SampleTime")
+                && d.location.block == Some(BlockId(2))),
+        "{:?}",
+        failure.diagnostics
+    );
 }
 
 #[test]

@@ -76,7 +76,7 @@ fn distinct_accumulator_ticks_update_once_each_and_unrepresentable_ticks_fail() 
     for (i, time) in r.time.iter().enumerate() {
         assert_eq!(*time, 1e9 + i as f64 * 0.125);
     }
-    assert_eq!(r.channels[0].values, [0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0]);
+    assert_eq!(r.channels[0].values, [0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0]);
 
     set(&mut m, 3, "SampleTime", "1");
     m.config.start_time = 1e16;
