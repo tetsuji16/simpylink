@@ -385,18 +385,29 @@ fn ramp_through_sqrt(sample_time: Option<&str>) -> Model {
 
 #[test]
 fn sqrt_explicit_discrete_sampling_holds_output_and_preserves_slx_timing() {
-    for (value, expected) in [
-        ("0.5", vec![0.0, 0.0, 0.5_f64.sqrt()]),
+    for (value, start, stop, expected_time, expected) in [
+        (
+            "0.5",
+            0.0,
+            0.5,
+            vec![0.0, 0.25, 0.5],
+            vec![0.0, 0.0, 0.5_f64.sqrt()],
+        ),
         (
             "[0.5, 0.125]",
-            vec![0.0, 0.125_f64.sqrt(), 0.125_f64.sqrt()],
+            0.125,
+            0.625,
+            vec![0.125, 0.375, 0.625],
+            vec![0.125_f64.sqrt(), 0.125_f64.sqrt(), 0.625_f64.sqrt()],
         ),
-        ("[0.5, 0.25]", vec![0.0, 0.5, 0.5]),
+        ("[0.5, 0.25]", 0.25, 0.5, vec![0.25, 0.5], vec![0.5, 0.5]),
     ] {
-        let m = ramp_through_sqrt(Some(value));
+        let mut m = ramp_through_sqrt(Some(value));
+        m.config.start_time = start;
+        m.config.stop_time = stop;
         let assert_waveform = |model: &Model| {
             let result = simulate_model(model).unwrap();
-            assert_eq!(result.time, vec![0.0, 0.25, 0.5]);
+            assert_eq!(result.time, expected_time);
             assert_eq!(result.channels.len(), 1);
             assert_close(&result.channels[0].values, &expected, 1e-12);
         };
@@ -423,10 +434,25 @@ fn sqrt_explicit_discrete_sampling_holds_output_and_preserves_slx_timing() {
                     .map(String::as_str),
                 Some(value)
             );
+            reopened.config.start_time = m.config.start_time;
             reopened.config.stop_time = m.config.stop_time;
             reopened.config.output_step = m.config.output_step;
             assert_waveform(&reopened);
         }
+    }
+}
+
+#[test]
+fn sqrt_without_initial_hit_is_rejected() {
+    use sim_core::diag::codes::E_UNSUPPORTED_FEATURE;
+    for value in ["[0.5, 0.125]", "[0.5, 0.25]"] {
+        let m = ramp_through_sqrt(Some(value));
+        let failure = sim_ir::compile(&m).unwrap_err();
+        assert!(failure.diagnostics.iter().any(|d| {
+            d.code == E_UNSUPPORTED_FEATURE
+                && d.message.contains("initial sample hit")
+                && d.location.block == Some(BlockId(2))
+        }));
     }
 }
 

@@ -85,7 +85,7 @@ IR の `disc_state` は再帰状態の範囲、`held_output` は直近のヒッ�
 ### 4.2.2 状態を持たないブロックの明示的離散サンプリング（#330）
 SampleTime を明示的な離散レート（オフセットを含む）に設定した状態を持たないブロック（Constant、Step、Gain、Sum、Product、Abs、Signum、Math、Sqrt、MinMax、DeadZone、Relay、RelationalOperator、Logic、Trigonometry、Lookup_n-D、DataTypeConversion、状態を持たない Delay / DiscreteTransferFcn）は、自身のレートのサンプルヒットでのみ出力式を評価し、それ以外の主要時刻・ログ時刻・連続積分・ゼロクロッシングの中間段では直近の保持出力を返す。保持出力は再帰状態の後ろの格納スロット（`held_output`）に置き、`num_disc_states`、MCP の `discrete_states`、生成コードの `NUM_DISC_STATES` は増やさない。`update_discrete_states` はヒット時にその出力を同じ出力スナップショットから保存する。ベクトル出力はヒット・非ヒットともコピーを返し、外部の変更は状態に波及しない。
 
-初回ヒット前の保持出力は Constant が値そのもの、Step が開始時刻で評価した値、Relay がオフ出力、その他の状態を持たない直達ブロックが 0.0（R2026b 実機の初回ヒット前出力は未検証）。SampleTime が継承（-1）で離散レートに解決されるブロックは、離散レートを持つ駆動元の保持出力を読むため、区間内で定数となり追加の保持スロットを持たない。明示的な Continuous と継承の挙動は変えない。直達を持つ状態を持たないブロックに明示的な Constant（inf）サンプル時間を指定した場合は、継続計算に置き換えず診断エラーにする。複数の独立した離散レートは共存できるが、継承で異なる離散レートを混ぜる従来の multirate 診断は変更しない。
+明示的な離散サンプリングは開始時刻が厳密な自身のサンプルヒットの場合のみサポートする。R2026b 実機の初回ヒット前出力は未検証のため、初回ヒット前の出力を推測せず診断エラーにする。SampleTime が継承（-1）で離散レートに解決されるブロックは、離散レートを持つ駆動元の保持出力を読むため、区間内で定数となり追加の保持スロットを持たない。明示的な Continuous と継承の挙動は変えない。直達を持つ状態を持たないブロックに明示的な Constant（inf）サンプル時間を指定した場合は、継続計算に置き換えず診断エラーにする。複数の独立した離散レートは共存できるが、継承で異なる離散レートを混ぜる従来の multirate 診断は変更しない。
 
 出典: [Types of Sample Time](https://www.mathworks.com/help/simulink/ug/types-of-sample-time.html)、[Gain](https://www.mathworks.com/help/simulink/slref/gain.html)、[Sqrt](https://www.mathworks.com/help/simulink/slref/sqrt.html)。R2026b のネイティブ実機一致は未測定。
 

@@ -366,6 +366,17 @@ pub fn compile(model: &Model) -> Result<CompiledModel, CompileFailure> {
         let stateful_hold = k.has_held_output();
         let stateless_hold =
             k.stateless_output_hold() && matches!(l.sample_time, Some(SampleTime::Discrete { .. }));
+        if stateless_hold
+            && matches!(st, SampleTime::Discrete { period, offset }
+                if !crate::decimal::is_sample_hit(model.config.start_time, *period, *offset))
+        {
+            diags.push(Diagnostic::error(
+                        E_UNSUPPORTED_FEATURE,
+                        "explicit discrete SampleTime requires an initial sample hit (pre-hit output is not supported)",
+                        Location::block(&fb.path, *sid),
+                    ));
+            return fail(diags);
+        }
         if stateful_hold || stateless_hold {
             if stateful_hold {
                 if let (

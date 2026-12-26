@@ -103,17 +103,38 @@ assert np.array_equal(m['update_discrete_states'](0.75,x,updated,y,()),updated)
 }
 
 #[test]
-fn nonzero_offset_keeps_pre_hit_output_and_updates_only_on_hits() {
-    let m = ramp_model("[0.5, 0.25]", 1.0, 0.25);
-    let r = simulate_model(&m).unwrap();
-    assert_eq!(r.time, vec![0.0, 0.25, 0.5, 0.75, 1.0]);
-    assert_close(
-        &r.channels[0].values,
-        &[0.0, 0.5, 0.5, 0.75_f64.sqrt(), 0.75_f64.sqrt()],
-        1e-12,
-    );
+fn nonzero_offset_requires_initial_hit_for_stateless_output() {
+    let mut m = ramp_model("[0.5, 0.25]", 1.0, 0.25);
+    let mut gain = block(2, "Gain", "Nonzero Gain");
+    gain.params.insert("Gain".into(), "2".into());
+    gain.params
+        .insert("SampleTime".into(), "[0.5, 0.25]".into());
+    m.root.blocks[0] = block(1, "Constant", "Constant");
+    m.root.blocks[0].params.insert("Value".into(), "3".into());
+    m.root.blocks[1] = gain;
+    // If compilation accepts this unsupported initialization, execute the actual
+    // generated Python and expose the invented value rather than a synthetic oracle.
+    let failure = match sim_ir::compile(&m) {
+        Err(failure) => failure,
+        Ok(_) => {
+            let r = simulate_model(&m).unwrap();
+            panic!(
+                "accepted pre-hit Gain with waveform {:?}",
+                r.channels[0].values
+            );
+        }
+    };
+    assert!(failure.diagnostics.iter().any(|d| {
+        d.code == E_UNSUPPORTED_FEATURE
+            && d.message.contains("initial sample hit")
+            && d.location.block == Some(BlockId(2))
+    }));
 
-    // Starting exactly on a hit needs no pre-hit initialization.
+    m.config.start_time = 0.25;
+    let r = simulate_model(&m).unwrap();
+    assert_eq!(r.time, vec![0.25, 0.5, 0.75, 1.0]);
+    assert_close(&r.channels[0].values, &[6.0, 6.0, 6.0, 6.0], 1e-12);
+
     let mut m = ramp_model("[0.5, 0.25]", 0.75, 0.25);
     m.config.start_time = 0.25;
     let r = simulate_model(&m).unwrap();
