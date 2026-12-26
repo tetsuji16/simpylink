@@ -150,6 +150,26 @@ impl SimSession {
     pub fn is_running(&self) -> bool {
         matches!(self.phase, SimPhase::Running { .. })
     }
+    /// Reserve a new directory atomically. The counter is only a candidate
+    /// nonce: two sessions in this process (or a reused PID) can share a name.
+    /// Only a successful create_dir grants ownership for writing and cleanup.
+    fn reserve_run_directory(&mut self, model_name: &str) -> Result<PathBuf, StartError> {
+        let pid = std::process::id();
+        let root = std::env::temp_dir().join("simpylink");
+        std::fs::create_dir_all(&root).map_err(|e| StartError::Io(e.to_string()))?;
+        loop {
+            self.counter = self.counter.checked_add(1).ok_or_else(|| {
+                StartError::Io("simulation run directory counter exhausted".into())
+            })?;
+            let dir = run_directory(model_name, pid, self.counter);
+            match std::fs::create_dir(&dir) {
+                Ok(()) => return Ok(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(StartError::Io(e.to_string())),
+            }
+        }
+    }
+
     /// Starts a run.
     pub fn start(&mut self, model: &Model) -> Result<Vec<Diagnostic>, StartError> {
         if self.is_running() {
@@ -170,9 +190,7 @@ impl SimSession {
         };
         // Keep only the previous run's directory (its script may be open).
         self.remove_run_dirs_except(1);
-        self.counter += 1;
-        let dir = run_directory(&model.name, std::process::id(), self.counter);
-        std::fs::create_dir_all(&dir).map_err(|e| StartError::Io(e.to_string()))?;
+        let dir = self.reserve_run_directory(&model.name)?;
         self.run_dirs.push(dir.clone());
         let script = dir.join(&code.file_name);
         std::fs::write(&script, &code.source).map_err(|e| StartError::Io(e.to_string()))?;
