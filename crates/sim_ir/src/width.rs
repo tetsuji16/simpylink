@@ -8,7 +8,8 @@ use sim_core::library::PortCounts;
 use sim_core::model::PortRef;
 use std::collections::BTreeMap;
 
-/// Width of every output port of non-virtual blocks. Unknown widths default to 1.
+/// Width of every output port of non-virtual blocks, verified against the final
+/// input widths. Unresolved outputs are seeded with width 1 before a second pass.
 pub fn propagate_widths(
     conn: &Connectivity,
     lowered: &BTreeMap<BlockId, (Lowered, &FlatBlock)>,
@@ -35,6 +36,75 @@ pub fn propagate_widths(
             widths.insert(PortRef { block: *sid, port }, width);
         }
     }
+    propagate_known_widths(conn, lowered, &mut widths);
+    // A scalar fallback in an unresolved cycle can determine other widths (for
+    // example a Mux tapping a delayed scalar loop). Do not leave those downstream
+    // widths at 1: propagate once more after providing the missing seeds.
+    let mut seeded = false;
+    for sid in lowered.keys() {
+        let c = counts(conn, *sid);
+        for port in 1..=c.outputs {
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                widths.entry(PortRef { block: *sid, port })
+            {
+                entry.insert(1);
+                seeded = true;
+            }
+        }
+    }
+    if seeded {
+        propagate_known_widths(conn, lowered, &mut widths);
+    }
+    let mut diags = vec![];
+    for (sid, (l, fb)) in lowered {
+        let c = counts(conn, *sid);
+        if c.outputs == 0 {
+            continue;
+        }
+        let ins = input_widths(*sid, &c, conn, &widths);
+        // The bounded passes may end before a fixed point (e.g. a Mux
+        // concatenating a scalar with its state feedback). Successful local
+        // equations alone do not establish consistency: verify their results
+        // against the stored output widths, including any scalar defaults.
+        let problem = match out_widths(&l.kind, c.outputs as usize, &ins, &fb.block.name) {
+            Err(message) => Some(message),
+            Ok(expected) => expected.into_iter().enumerate().find_map(|(i, required)| {
+                let port = i as u32 + 1;
+                let actual = widths.get(&PortRef { block: *sid, port }).copied();
+                match actual {
+                    Some(actual) if actual == required => None,
+                    Some(actual) => Some(format!(
+                        "could not resolve a consistent width for '{}' output {port}: inferred {actual}, final inputs require {required}",
+                        fb.block.name
+                    )),
+                    None => Some(format!(
+                        "could not resolve a width for '{}' output {port}",
+                        fb.block.name
+                    )),
+                }
+            }),
+        };
+        if let Some(message) = problem {
+            diags.push(Diagnostic::error(
+                E_DIMENSION,
+                message,
+                Location::block(&fb.path, *sid),
+            ));
+        }
+    }
+    if diags.is_empty() {
+        Ok(widths)
+    } else {
+        Err(diags)
+    }
+}
+
+/// Apply equations with known inputs, at most one pass per block plus one.
+fn propagate_known_widths(
+    conn: &Connectivity,
+    lowered: &BTreeMap<BlockId, (Lowered, &FlatBlock)>,
+    widths: &mut BTreeMap<PortRef, usize>,
+) {
     // Inputs that are not connected count as width 1; widths still unknown are skipped.
     for _ in 0..=lowered.len() {
         let mut changed = false;
@@ -43,7 +113,7 @@ pub fn propagate_widths(
             if c.outputs == 0 {
                 continue;
             }
-            let Some(ins) = known_input_widths(*sid, &c, conn, &widths) else {
+            let Some(ins) = known_input_widths(*sid, &c, conn, widths) else {
                 continue;
             };
             // Mismatches are reported once every width is final (see below).
@@ -64,32 +134,6 @@ pub fn propagate_widths(
         if !changed {
             break;
         }
-    }
-    for sid in lowered.keys() {
-        let c = counts(conn, *sid);
-        for port in 1..=c.outputs {
-            widths.entry(PortRef { block: *sid, port }).or_insert(1);
-        }
-    }
-    let mut diags = vec![];
-    for (sid, (l, fb)) in lowered {
-        let c = counts(conn, *sid);
-        if c.outputs == 0 {
-            continue;
-        }
-        let ins = input_widths(*sid, &c, conn, &widths);
-        if let Err(message) = out_widths(&l.kind, c.outputs as usize, &ins, &fb.block.name) {
-            diags.push(Diagnostic::error(
-                E_DIMENSION,
-                message,
-                Location::block(&fb.path, *sid),
-            ));
-        }
-    }
-    if diags.is_empty() {
-        Ok(widths)
-    } else {
-        Err(diags)
     }
 }
 
@@ -232,7 +276,10 @@ fn out_widths(
             }
             indices.len()
         }
-        IrBlockKind::Mux { .. } => ins.iter().sum(),
+        IrBlockKind::Mux { .. } => ins
+            .iter()
+            .try_fold(0usize, |sum, w| sum.checked_add(*w))
+            .ok_or_else(|| format!("'{}' combined input width is too large", name))?,
         IrBlockKind::Demux { widths } => {
             let w1 = ins.first().copied().unwrap_or(1);
             if widths.is_empty() {
