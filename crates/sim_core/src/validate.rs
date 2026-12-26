@@ -51,9 +51,31 @@ pub fn validate_model(model: &Model) -> Vec<Diagnostic> {
 ///
 /// Such a name cannot be written to JSON, a `.m` script or generated Python without
 /// escaping, so it is rejected at the model level (#198).
+fn forbidden_name_character(c: char) -> bool {
+    c.is_control() || c == '\u{2028}' || c == '\u{2029}'
+}
+
 fn has_control_chars(s: &str) -> bool {
-    s.chars()
-        .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+    s.chars().any(forbidden_name_character)
+}
+
+/// Returns the validation error for a block display name, if any.
+///
+/// Simulink supports LF inside block names (#337). The original name remains
+/// distinct from a space-normalized spelling; only LF is exempt from the
+/// control-character check. Block identity is the SID and system path, not an
+/// identifier derived from this label.
+pub fn block_name_error(name: &str) -> Option<&'static str> {
+    if name.is_empty() || name.chars().all(|c| c == '\n') {
+        Some("name must not be empty")
+    } else if name
+        .chars()
+        .any(|c| c != '\n' && forbidden_name_character(c))
+    {
+        Some("name must not contain control characters")
+    } else {
+        None
+    }
 }
 
 fn finite_point(p: &crate::geom::Point) -> bool {
@@ -366,18 +388,8 @@ fn check_system(
                 loc.clone(),
             ));
         }
-        if b.name.is_empty() {
-            out.push(Diagnostic::error(
-                E_INVALID_NAME,
-                "name must not be empty",
-                loc.clone(),
-            ));
-        } else if has_control_chars(&b.name) {
-            out.push(Diagnostic::error(
-                E_INVALID_NAME,
-                "name must not contain control characters",
-                loc.clone(),
-            ));
+        if let Some(message) = block_name_error(&b.name) {
+            out.push(Diagnostic::error(E_INVALID_NAME, message, loc.clone()));
         }
         let commented = b.commented();
         if commented != Commented::No {

@@ -255,3 +255,142 @@ fn app_state_applies_and_undoes_param_change() {
         "3"
     );
 }
+
+#[test]
+fn multiline_display_name_is_edited_exactly_with_one_history_step() {
+    let mut st = AppState::new();
+    st.doc.model = fixture();
+    st.doc.model.root.block_mut(BlockId(2)).unwrap().name = "A\nB".into();
+    st.open_parameters(BlockId(2));
+    let d = st.param_dialog.as_mut().unwrap();
+    assert_eq!(d.display_name, "A\nB");
+    d.set_display_name("計画\n増幅".into(), &st.doc.model);
+    d.set_value(0, "7".into());
+    st.param_dialog_press(DialogButton::Apply);
+    let d = st.param_dialog.as_ref().unwrap();
+    assert_eq!(d.display_name, "計画\n増幅");
+    let block = st.doc.model.root.block(BlockId(2)).unwrap();
+    assert_eq!(block.name, "計画\n増幅");
+    assert_eq!(block.params["Gain"], "7");
+    // Cancel after a subsequent edit must not undo the applied command.
+    st.param_dialog
+        .as_mut()
+        .unwrap()
+        .set_display_name("cancel\nme".into(), &st.doc.model);
+    st.param_dialog_press(DialogButton::Cancel);
+    assert_eq!(
+        st.doc.model.root.block(BlockId(2)).unwrap().name,
+        "計画\n増幅"
+    );
+    st.handle_action(CanvasAction::Undo);
+    let block = st.doc.model.root.block(BlockId(2)).unwrap();
+    assert_eq!(block.name, "A\nB");
+    assert_eq!(block.params["Gain"], "3");
+    st.handle_action(CanvasAction::Redo);
+    let block = st.doc.model.root.block(BlockId(2)).unwrap();
+    assert_eq!(block.name, "計画\n増幅");
+    assert_eq!(block.params["Gain"], "7");
+}
+
+#[test]
+fn name_editor_rejects_exact_duplicate_and_other_controls_not_spaces() {
+    let mut st = AppState::new();
+    st.doc.model = fixture();
+    st.doc.model.root.block_mut(BlockId(1)).unwrap().name = "A\nB".into();
+    st.open_parameters(BlockId(2));
+    for rejected in ["A\nB", "", "\n", "a\tb", "a\rb", "a\u{2028}b"] {
+        let d = st.param_dialog.as_mut().unwrap();
+        d.set_display_name(rejected.into(), &st.doc.model);
+        assert!(d.name_error.is_some(), "{rejected:?}");
+        st.param_dialog_press(DialogButton::Ok);
+        assert!(st.param_dialog.is_some());
+        assert_eq!(st.doc.model.root.block(BlockId(2)).unwrap().name, "Gain");
+    }
+    // The original newline spelling and a space spelling remain different.
+    st.param_dialog
+        .as_mut()
+        .unwrap()
+        .set_display_name("A B".into(), &st.doc.model);
+    st.param_dialog_press(DialogButton::Ok);
+    assert!(st.param_dialog.is_none());
+    assert_eq!(st.doc.model.root.block(BlockId(2)).unwrap().name, "A B");
+}
+
+#[test]
+fn stale_name_conflict_preserves_draft_without_mutating_model() {
+    let mut st = AppState::new();
+    st.doc.model = fixture();
+    st.open_parameters(BlockId(2));
+    let d = st.param_dialog.as_mut().unwrap();
+    d.set_display_name("Taken\nName".into(), &st.doc.model);
+    assert!(d.name_error.is_none());
+    // Another command changes the sibling after the dialog has opened.
+    assert!(st.execute(Command::RenameBlock {
+        path: SystemPath::root(),
+        block: BlockId(1),
+        name: "Taken\nName".into(),
+    }));
+    st.param_dialog_press(DialogButton::Apply);
+    let d = st.param_dialog.as_ref().unwrap();
+    assert_eq!(d.display_name, "Taken\nName");
+    assert!(d.name_error.is_some());
+    assert_eq!(st.doc.model.root.block(BlockId(2)).unwrap().name, "Gain");
+    assert!(st.doc.history.is_dirty());
+    // The dialog remains open while the user invokes toolbar Undo.
+    st.handle_action(CanvasAction::Undo);
+    let d = st.param_dialog.as_mut().unwrap();
+    d.refresh_name_conflicts(&st.doc.model);
+    assert_eq!(d.display_name, "Taken\nName");
+    assert!(d.name_error.is_none(), "live refresh must re-enable Apply");
+    st.param_dialog_press(DialogButton::Apply);
+    assert_eq!(
+        st.doc.model.root.block(BlockId(2)).unwrap().name,
+        "Taken\nName"
+    );
+}
+
+#[test]
+fn open_dialog_tracks_own_name_undo_and_refuses_concurrent_rename() {
+    let mut st = AppState::new();
+    st.doc.model = fixture();
+    st.open_parameters(BlockId(2));
+    st.param_dialog
+        .as_mut()
+        .unwrap()
+        .set_display_name("Applied\nName".into(), &st.doc.model);
+    st.param_dialog_press(DialogButton::Apply);
+    assert_eq!(
+        st.doc.model.root.block(BlockId(2)).unwrap().name,
+        "Applied\nName"
+    );
+    st.handle_action(CanvasAction::Undo);
+    let d = st.param_dialog.as_mut().unwrap();
+    d.refresh_name_conflicts(&st.doc.model);
+    assert_eq!(d.display_name, "Gain");
+    assert!(d.name_error.is_none());
+    d.set_display_name("Next\nName".into(), &st.doc.model);
+    st.param_dialog_press(DialogButton::Apply);
+    assert_eq!(
+        st.doc.model.root.block(BlockId(2)).unwrap().name,
+        "Next\nName"
+    );
+    st.handle_action(CanvasAction::Undo);
+    st.handle_action(CanvasAction::Redo);
+    let d = st.param_dialog.as_mut().unwrap();
+    d.refresh_name_conflicts(&st.doc.model);
+    assert_eq!(d.display_name, "Next\nName");
+    d.set_display_name("Draft\nName".into(), &st.doc.model);
+    assert!(st.execute(Command::RenameBlock {
+        path: SystemPath::root(),
+        block: BlockId(2),
+        name: "External\nName".into(),
+    }));
+    st.param_dialog_press(DialogButton::Apply);
+    let d = st.param_dialog.as_ref().unwrap();
+    assert_eq!(d.display_name, "Draft\nName");
+    assert!(d.name_error.is_some());
+    assert_eq!(
+        st.doc.model.root.block(BlockId(2)).unwrap().name,
+        "External\nName"
+    );
+}
