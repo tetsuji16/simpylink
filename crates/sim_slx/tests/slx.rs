@@ -1550,14 +1550,12 @@ fn multiline_and_tab_block_names_keep_raw_spelling_on_roundtrip() {
     assert_eq!(block_name(&imp.model, 5), Some("Plain"));
 
     let diagnostics = sim_core::validate::validate_model(&imp.model);
-    let mut invalid: Vec<_> = diagnostics
+    let invalid: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.code == "E_INVALID_NAME")
         .collect();
-    invalid.sort_by_key(|d| d.location.block.map(|b| b.0));
-    assert_eq!(invalid.len(), 2, "{diagnostics:?}");
-    assert_eq!(invalid[0].location.block.map(|b| b.0), Some(1));
-    assert_eq!(invalid[1].location.block.map(|b| b.0), Some(4));
+    assert_eq!(invalid.len(), 1, "{diagnostics:?}");
+    assert_eq!(invalid[0].location.block.map(|b| b.0), Some(4));
     assert_eq!(
         invalid[0].message,
         "name must not contain control characters"
@@ -1611,22 +1609,7 @@ fn duplicate_decoded_names_keep_distinct_sids_and_locations() {
     assert_eq!(block_name(&imp.model, 12), Some("Same Name"));
 
     let diagnostics = sim_core::validate::validate_model(&imp.model);
-    let mut invalid: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.code == "E_INVALID_NAME")
-        .collect();
-    invalid.sort_by_key(|d| d.location.block.map(|b| b.0));
-    assert_eq!(invalid.len(), 2, "{diagnostics:?}");
-    assert_eq!(
-        invalid
-            .iter()
-            .map(|d| (d.location.block.map(|b| b.0), d.message.as_str()))
-            .collect::<Vec<_>>(),
-        vec![
-            (Some(10), "name must not contain control characters"),
-            (Some(11), "name must not contain control characters"),
-        ]
-    );
+    assert!(!diagnostics.iter().any(|d| d.code == "E_INVALID_NAME"));
     let duplicate: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.code == "E_DUPLICATE_BLOCK_NAME")
@@ -1668,16 +1651,24 @@ fn nested_multiline_block_name_reports_child_path_and_preserves_bytes() {
         .unwrap()
         .sid;
     let diagnostics = sim_core::validate::validate_model(&imp.model);
+    assert!(!diagnostics.iter().any(|d| d.code == "E_INVALID_NAME"));
+    // The same child path/SID still identifies a genuinely disallowed name.
+    let child_path = sim_core::path::SystemPath::root().child(sim_core::ids::BlockId(1));
+    let mut invalid_model = imp.model.clone();
+    invalid_model
+        .system_mut(&child_path)
+        .unwrap()
+        .block_mut(nested_sid)
+        .unwrap()
+        .name = "Nested\tGain".into();
+    let diagnostics = sim_core::validate::validate_model(&invalid_model);
     let invalid: Vec<_> = diagnostics
         .iter()
         .filter(|d| d.code == "E_INVALID_NAME")
         .collect();
     assert_eq!(invalid.len(), 1, "{diagnostics:?}");
     assert_eq!(invalid[0].location.block, Some(nested_sid));
-    assert_eq!(
-        invalid[0].location.path,
-        sim_core::path::SystemPath::root().child(sim_core::ids::BlockId(1))
-    );
+    assert_eq!(invalid[0].location.path, child_path);
     assert_eq!(
         invalid[0].message,
         "name must not contain control characters"
@@ -1718,12 +1709,7 @@ fn legacy_blockdiagram_multiline_block_and_model_name_roundtrip() {
     assert_eq!(imp.model.name, "legacy");
     assert_eq!(block_name(&imp.model, 1), Some("Legacy\nGain"));
     let diagnostics = sim_core::validate::validate_model(&imp.model);
-    let invalid: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.code == "E_INVALID_NAME")
-        .collect();
-    assert_eq!(invalid.len(), 1, "{diagnostics:?}");
-    assert_eq!(invalid[0].location.block.map(|b| b.0), Some(1));
+    assert!(!diagnostics.iter().any(|d| d.code == "E_INVALID_NAME"));
 
     let original = write_package(&imp.preserved.package).unwrap();
     assert_eq!(
