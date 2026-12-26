@@ -942,6 +942,13 @@ impl Reader<'_> {
                     params.insert(p.name.to_string(), v.clone());
                 }
             }
+            // Blocks that read SampleTime in lowering keep explicit timing
+            // from SLX even when their editor spec does not list the parameter.
+            if LOWERED_SAMPLE_TIME_BLOCKS.contains(&bt.as_str()) {
+                if let Some(v) = ps.get("SampleTime") {
+                    params.insert("SampleTime".into(), v.clone());
+                }
+            }
             // The Sqrt editor exposes its supported operator. Keep explicit
             // execution settings from SLX as well, so lowering can reject
             // unsupported numeric modes rather than quietly use defaults.
@@ -1789,6 +1796,35 @@ fn branch_el(
     }
     v
 }
+
+/// Block types whose lowering reads `SampleTime`; explicit timing survives SLX
+/// import/save/reopen even when the editor spec does not expose the parameter (#330).
+const LOWERED_SAMPLE_TIME_BLOCKS: [&str; 24] = [
+    "Constant",
+    "Step",
+    "Gain",
+    "Sum",
+    "Product",
+    "Abs",
+    "Signum",
+    "Math",
+    "Sqrt",
+    "MinMax",
+    "DeadZone",
+    "Relay",
+    "RelationalOperator",
+    "Logic",
+    "Trigonometry",
+    "Lookup_n-D",
+    "DataTypeConversion",
+    "UnitDelay",
+    "Delay",
+    "DiscreteTransferFcn",
+    "DiscreteIntegrator",
+    "ZeroOrderHold",
+    "Selector",
+    "Sin",
+];
 
 /// Library path of the Ramp block (#171).
 const RAMP_SOURCE: &str = "simulink/Sources/Ramp";

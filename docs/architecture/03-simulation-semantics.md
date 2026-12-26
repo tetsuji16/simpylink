@@ -76,11 +76,18 @@
 ### 4.2.1 離散出力保持と再帰状態の分離（#327）
 UnitDelay、前進 Euler の DiscreteIntegrator、Delay（長さ > 0）、状態を持つ DiscreteTransferFcn は、自身のレートのサンプルヒットでのみ次の出力を計算する。ヒット時の出力には更新前の再帰状態と（直達がある場合）その時刻の入力を使用し、同じ出力スナップショットから次の再帰状態と保持出力を同時に更新する。自身のレート以外のヒット、ログ出力だけの時刻、連続積分およびゼロクロッシングの中間段では保持出力だけを読む。ログのために実行頻度が上がっても離散出力は早送りしない。
 
-初期保持出力は UnitDelay/DiscreteIntegrator/Delay の初期値（ベクトルも要素ごと）、状態を持つ DiscreteTransferFcn は C·x0。直達項 D ≠ 0 の DiscreteTransferFcn は開始時刻が厳密な自身のサンプルヒットの場合のみサポートする（初回ヒット前の入力を使う出力の R2026b 実機仕様は未検証のため診断する）。D = 0 は初回ヒット前でも C·x0 を保持する。ZOH、Delay 長さ 0 等の状態を持たない既存パスは変更しない。
+初期保持出力は UnitDelay/DiscreteIntegrator/Delay の初期値（ベクトルも要素ごと）、状態を持つ DiscreteTransferFcn は C·x0。直達項 D ≠ 0 の DiscreteTransferFcn は開始時刻が厳密な自身のサンプルヒットの場合のみサポートする（初回ヒット前の入力を使う出力の R2026b 実機仕様は未検証のため診断する）。D = 0 は初回ヒット前でも C·x0 を保持する。ZOH の既存パスは変更しない。
 
 IR の `disc_state` は再帰状態の範囲、`held_output` は直近のヒット出力の範囲。再帰状態の既存インデックスを保持し、保持出力は全再帰状態の後に追加する。IR の `num_disc_states`、MCP の `discrete_states`、生成コードの `NUM_DISC_STATES` は数学的な状態数のまま。生成コードの `D0` は両方の格納領域を含み、保持出力を持つモデルには `NUM_DISC_STORAGE`（格納スロット総数）を追加する。外部から生成コードを評価する場合も `D0` から初期化し、ヒット出力を評価してから `update_discrete_states` を行い、その更新結果を中間段に渡す。ベクトル出力はヒット・非ヒットともコピーを返し、外部の変更は状態に波及しない。
 
 出典: [Unit Delay](https://www.mathworks.com/help/simulink/slref/unitdelay.html)、[Types of Sample Time](https://www.mathworks.com/help/simulink/ug/types-of-sample-time.html)、[Discrete-Time Integrator](https://www.mathworks.com/help/simulink/slref/discretetimeintegrator.html)、[Delay](https://www.mathworks.com/help/simulink/slref/delay.html)、[Discrete Transfer Fcn](https://www.mathworks.com/help/simulink/slref/discretetransferfcn.html)。R2026b のネイティブ実機一致は未測定。
+
+### 4.2.2 状態を持たないブロックの明示的離散サンプリング（#330）
+SampleTime を明示的な離散レート（オフセットを含む）に設定した状態を持たないブロック（Constant、Step、Gain、Sum、Product、Abs、Signum、Math、Sqrt、MinMax、DeadZone、Relay、RelationalOperator、Logic、Trigonometry、Lookup_n-D、DataTypeConversion、状態を持たない Delay / DiscreteTransferFcn）は、自身のレートのサンプルヒットでのみ出力式を評価し、それ以外の主要時刻・ログ時刻・連続積分・ゼロクロッシングの中間段では直近の保持出力を返す。保持出力は再帰状態の後ろの格納スロット（`held_output`）に置き、`num_disc_states`、MCP の `discrete_states`、生成コードの `NUM_DISC_STATES` は増やさない。`update_discrete_states` はヒット時にその出力を同じ出力スナップショットから保存する。ベクトル出力はヒット・非ヒットともコピーを返し、外部の変更は状態に波及しない。
+
+初回ヒット前の保持出力は Constant が値そのもの、Step が開始時刻で評価した値、Relay がオフ出力、その他の状態を持たない直達ブロックが 0.0（R2026b 実機の初回ヒット前出力は未検証）。SampleTime が継承（-1）で離散レートに解決されるブロックは、離散レートを持つ駆動元の保持出力を読むため、区間内で定数となり追加の保持スロットを持たない。明示的な Continuous と継承の挙動は変えない。直達を持つ状態を持たないブロックに明示的な Constant（inf）サンプル時間を指定した場合は、継続計算に置き換えず診断エラーにする。複数の独立した離散レートは共存できるが、継承で異なる離散レートを混ぜる従来の multirate 診断は変更しない。
+
+出典: [Types of Sample Time](https://www.mathworks.com/help/simulink/ug/types-of-sample-time.html)、[Gain](https://www.mathworks.com/help/simulink/slref/gain.html)、[Sqrt](https://www.mathworks.com/help/simulink/slref/sqrt.html)。R2026b のネイティブ実機一致は未測定。
 
 ### 4.3 区間左端評価規則（t_seg）
 区分定数の時間関数（Step）は **`t_seg` で評価** する。主要時刻では `t_seg = t`、積分区間 (t_i, t_{i+1}) 内では `t_seg = t_i`。ブレークポイントが主要時刻に含まれるため、Step の値は各積分区間内で一定となり、ソルバーが不連続をまたがない。SineWave / Clock は **t で評価**（滑らかな関数）。
