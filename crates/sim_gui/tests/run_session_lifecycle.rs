@@ -65,11 +65,13 @@ fn start_algebraic_loop_is_a_compile_error() {
 fn long_run_can_be_stopped() {
     let mut model = load_from_path(&fixture("step_gain_scope.json")).expect("load fixture");
     model.name = "long_run_stop".into();
-    model.config.stop_time = 1e7;
+    // Keep scheduler allocation bounded if the test is descheduled.
+    model.config.stop_time = 250.0;
     model.config.output_step = 1e-3;
     let mut sim = SimSession::new();
     sim.start(&model).expect("start long run");
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(sim.is_running());
     sim.stop();
     let t0 = Instant::now();
     let mut done = None;

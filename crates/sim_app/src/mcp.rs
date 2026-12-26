@@ -487,14 +487,13 @@ fn finite_json(x: f64) -> Value {
     }
 }
 
-/// A fresh scratch directory for one run.
-fn scratch_dir() -> Result<PathBuf, String> {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("simpylink-mcp-{}-{n}", std::process::id()));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    Ok(dir)
+/// Reserve an exclusively owned directory for one run. The guard removes only
+/// this private directory on every return path, including simulation errors.
+fn scratch_dir() -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new()
+        .prefix("simpylink-mcp-")
+        .tempdir()
+        .map_err(|e| format!("cannot create private simulation directory: {e}"))
 }
 
 fn simulate(args: &Map<String, Value>) -> ToolResult {
@@ -526,9 +525,7 @@ fn simulate(args: &Map<String, Value>) -> ToolResult {
         .and_then(|e| sim_runner::check_environment(&e).map(|_| e))
         .map_err(|e| format!("python environment: {e}"))?;
     let dir = scratch_dir()?;
-    let result = run_in(&env, &code, &dir, timeout, max_points, &diags, &model);
-    let _cleanup = std::fs::remove_dir_all(&dir);
-    result
+    run_in(&env, &code, dir.path(), timeout, max_points, &diags, &model)
 }
 
 fn run_in(
