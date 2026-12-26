@@ -260,7 +260,8 @@ impl SimpylinkApp {
             | StripAction::ScopeZoomY
             | StripAction::ScopePan
             | StripAction::ScopeAutoscale
-            | StripAction::ScopeLegend => {}
+            | StripAction::ScopeLegend
+            | StripAction::ScopeCursors => {}
             StripAction::Quit => {
                 if self.state.request(PendingAction::Quit) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -731,21 +732,23 @@ impl eframe::App for SimpylinkApp {
 
         panels::param_dialog(&ctx, &mut self.state);
         panels::settings_dialog(&ctx, &mut self.state);
-        if let Some(d) = self.state.variables_dialog.as_mut() {
-            use crate::dialogs::variables::VariablesEvent;
-            match crate::dialogs::variables::show(&ctx, d) {
-                Some(VariablesEvent::Button(b)) => self.state.variables_dialog_press(b),
-                Some(VariablesEvent::ImportM) => {
-                    if let Some(p) = rfd::FileDialog::new()
-                        .add_filter("MATLAB script", &["m"])
-                        .pick_file()
-                    {
-                        if let Err(e) = self.state.import_m_into_variables_dialog(&p) {
-                            self.state.status = e;
+        if !self.state.modal_open() {
+            if let Some(d) = self.state.variables_dialog.as_mut() {
+                use crate::dialogs::variables::VariablesEvent;
+                match crate::dialogs::variables::show(&ctx, d) {
+                    Some(VariablesEvent::Button(b)) => self.state.variables_dialog_press(b),
+                    Some(VariablesEvent::ImportM) => {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("MATLAB script", &["m"])
+                            .pick_file()
+                        {
+                            if let Err(e) = self.state.import_m_into_variables_dialog(&p) {
+                                self.state.status = e;
+                            }
                         }
                     }
+                    None => {}
                 }
-                None => {}
             }
         }
         panels::quick_insert(&ctx, &mut self.state, self.canvas_origin);
@@ -773,11 +776,11 @@ impl eframe::App for SimpylinkApp {
         for sid in scopes {
             let name = find_name(&self.state.doc.model.root, sid)
                 .unwrap_or_else(|| format!("Scope {sid}"));
-            let series = self.state.scope_series_cached(sid);
+            let (series, raw) = self.state.scope_data_cached(sid);
             let mut open = true;
             let view = self.scope_views.entry(sid).or_default();
             let actions =
-                show_scope_window(&ctx, sid, &name, series, &mut open, reset, view, &info);
+                show_scope_window(&ctx, sid, &name, series, raw, &mut open, reset, view, &info);
             for a in actions {
                 match a {
                     ScopeAction::Parameters => self.state.open_parameters(sid),
