@@ -36,13 +36,15 @@ pub struct SimIr {
     pub signals: Vec<IrSignal>,
     /// Total number of continuous states.
     pub num_cont_states: usize,
-    /// Total number of discrete states.
+    /// Total mathematical discrete states (excludes output caches).
     pub num_disc_states: usize,
+    /// Additional held-output slots appended to the recurrence state storage.
+    pub num_held_outputs: usize,
     /// Distinct discrete rates as (period, offset) in seconds.
     pub discrete_rates: Vec<(f64, f64)>,
     /// Times in seconds where the solver must stop and restart (e.g. Step edges), sorted.
     pub breakpoints: Vec<f64>,
-    /// Exact decimal breakpoint identities when pulses have scheduled edges.
+    /// Exact decimal identities for workspace knots and scheduled periodic source knots or edges.
     /// Empty for models using the legacy ordinary breakpoint list.
     pub precise_breakpoints: Vec<String>,
     /// Initial state and transition times by Pulse block SID.
@@ -143,8 +145,11 @@ pub struct IrBlock {
     pub sample_time: SampleTime,
     /// Indices of this block's continuous states; `None` if it has none.
     pub cont_state: Option<std::ops::Range<usize>>,
-    /// Indices of this block's discrete states; `None` if it has none.
+    /// Indices of this block's pending recurrence state; `None` if it has none.
     pub disc_state: Option<std::ops::Range<usize>>,
+    /// Last output exposed at this block's own sample hit, held at other times.
+    /// Stored in the same simulation-local discrete vector, apart from recurrence.
+    pub held_output: Option<std::ops::Range<usize>>,
     /// Index into `SimIr::discrete_rates` for discrete blocks; `None` otherwise.
     pub rate_index: Option<usize>,
     /// Width of the output signal (of input 1 for blocks without outputs), #162.
@@ -308,6 +313,13 @@ pub enum IrBlockKind {
         /// Initial states.
         x0: Vec<f64>,
     },
+    /// Static flat-vector Selector, normalized to zero-based indices.
+    Selector {
+        /// Selected elements in output order (duplicate indices allowed).
+        indices: Vec<usize>,
+        /// Optional configured input width; otherwise inherit the driver width.
+        input_width: Option<usize>,
+    },
     /// 1-D Lookup Table (#173).
     Lookup1D {
         /// Breakpoints, strictly increasing.
@@ -432,6 +444,24 @@ pub enum IrBlockKind {
         /// Phase delay in seconds before the first pulse.
         delay: f64,
     },
+    /// From Workspace: finite scalar real-double samples, linear interpolation.
+    FromWorkspace {
+        /// Strictly increasing timestamps.
+        times: Vec<f64>,
+        /// Sample values.
+        values: Vec<f64>,
+        /// True to hold the last value; false to linearly extrapolate.
+        hold_final: bool,
+    },
+    /// Continuous periodic scalar piecewise-linear source.
+    RepeatingSequence {
+        /// Vector of knot times within one period.
+        times: Vec<f64>,
+        /// Values at each knot, including the left limit at the end.
+        values: Vec<f64>,
+        /// Compiled absolute knot times (including zero and one following knot if needed).
+        knots: Vec<(f64, String)>,
+    },
     /// Ramp (#171): `x0` until `start`, then rising at `slope`.
     Ramp {
         /// Slope in units per second.
@@ -467,12 +497,15 @@ impl IrBlockKind {
             | IrBlockKind::SineWave { .. }
             | IrBlockKind::Clock
             | IrBlockKind::Pulse { .. }
+            | IrBlockKind::RepeatingSequence { .. }
             | IrBlockKind::Ramp { .. }
+            | IrBlockKind::FromWorkspace { .. }
             | IrBlockKind::Assertion { .. } => false,
             IrBlockKind::Gain { .. }
             | IrBlockKind::GainVector { .. }
             | IrBlockKind::Mux { .. }
             | IrBlockKind::Demux { .. }
+            | IrBlockKind::Selector { .. }
             | IrBlockKind::Sum { .. }
             | IrBlockKind::Product { .. }
             | IrBlockKind::Abs
@@ -548,6 +581,17 @@ impl IrBlockKind {
             _ => 0,
         }
     }
+    /// A discrete recurrence may advance at a hit while its output must hold
+    /// the value calculated before that advance for the entire sample interval.
+    pub fn has_held_output(&self) -> bool {
+        match self {
+            IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => true,
+            IrBlockKind::Delay { n, .. } => *n > 0,
+            IrBlockKind::DiscreteTransferFcn { a, .. } => a.rows > 0,
+            _ => false,
+        }
+    }
+
     /// True if the block requires a discrete sample time.
     pub fn needs_discrete(&self) -> bool {
         match self {
@@ -555,6 +599,37 @@ impl IrBlockKind {
             // passes its input through (DES-07 §5, #166).
             IrBlockKind::ZeroOrderHold => false,
             _ => self.num_disc_states() > 0,
+        }
+    }
+
+    /// True for a stateless block whose output is sampled at its own explicit
+    /// discrete hits and held between them (#330). Inherited discrete outputs
+    /// stay constant through their already-held discrete inputs; stateful and
+    /// Zero-Order Hold paths keep their own storage.
+    pub fn stateless_output_hold(&self) -> bool {
+        match self {
+            IrBlockKind::Constant { .. }
+            | IrBlockKind::ConstantVector { .. }
+            | IrBlockKind::Step { .. }
+            | IrBlockKind::Gain { .. }
+            | IrBlockKind::GainVector { .. }
+            | IrBlockKind::Sum { .. }
+            | IrBlockKind::Product { .. }
+            | IrBlockKind::Abs
+            | IrBlockKind::Signum
+            | IrBlockKind::MathFn { .. }
+            | IrBlockKind::Sqrt { .. }
+            | IrBlockKind::MinMax { .. }
+            | IrBlockKind::DeadZone { .. }
+            | IrBlockKind::Relay { .. }
+            | IrBlockKind::Relational { .. }
+            | IrBlockKind::Logic { .. }
+            | IrBlockKind::Trig { .. }
+            | IrBlockKind::Lookup1D { .. }
+            | IrBlockKind::DataTypeConversion { .. } => true,
+            IrBlockKind::Delay { n, .. } => *n == 0,
+            IrBlockKind::DiscreteTransferFcn { a, .. } => a.rows == 0,
+            _ => false,
         }
     }
 }

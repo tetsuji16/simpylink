@@ -95,61 +95,128 @@ fn required_part(pkg: &OpcPackage, name: &str, missing: &str) -> Result<XmlDocum
     parse_xml(name, &part.data)
 }
 
+// The in-memory representation expands references into a tree. Bound that
+// expansion independently of the ZIP byte/part limits before recursing into it.
+const MAX_SYSTEM_DEPTH: usize = 64;
+const MAX_EXPANDED_SYSTEMS: usize = 100_000;
+const MAX_EXPANDED_BLOCKS: usize = 1_000_000;
+
+#[derive(Clone, Copy)]
+struct SystemShape {
+    depth: usize,
+    systems: usize,
+    blocks: usize,
+}
+
 fn collect_sids(pkg: &OpcPackage, split: bool) -> Result<Vec<String>, SlxError> {
+    fn check(shape: SystemShape, depth: usize, part: &str) -> Result<(), SlxError> {
+        if depth.saturating_add(shape.depth) > MAX_SYSTEM_DEPTH {
+            return Err(SlxError::Unsupported(format!(
+                "system hierarchy exceeds depth limit {MAX_SYSTEM_DEPTH} at {part}"
+            )));
+        }
+        if shape.systems > MAX_EXPANDED_SYSTEMS || shape.blocks > MAX_EXPANDED_BLOCKS {
+            return Err(SlxError::Unsupported(format!(
+                "expanded system hierarchy exceeds {MAX_EXPANDED_SYSTEMS} systems or {MAX_EXPANDED_BLOCKS} blocks at {part}"
+            )));
+        }
+        Ok(())
+    }
+
     fn walk(
         pkg: &OpcPackage,
         sys: &XmlElement,
-        seen: &mut BTreeSet<String>,
+        active: &mut Vec<String>,
+        completed: &mut BTreeMap<String, SystemShape>,
         out: &mut Vec<String>,
-    ) -> Result<(), SlxError> {
+        depth: usize,
+    ) -> Result<SystemShape, SlxError> {
+        let mut shape = SystemShape {
+            depth: 1,
+            systems: 1,
+            blocks: 0,
+        };
+        check(shape, depth, active.last().map_or("", String::as_str))?;
         for block in sys.children_named("Block") {
+            shape.blocks += 1;
             if let Some(sid) = block.attr("SID") {
                 out.push(sid);
             }
             if let Some(child) = block.children_named("System").next() {
-                if let Some(reference) = child.attr("Ref") {
+                let child_shape = if let Some(reference) = child.attr("Ref") {
                     let part = format!("simulink/systems/{reference}.xml");
-                    if seen.insert(part.clone()) {
-                        // A missing part is reported later as "not found"; one that exists
-                        // but cannot be parsed breaks the read.
-                        if let Some(p) = pkg.part(&part) {
-                            let doc = parse_xml(&part, &p.data)?;
-                            if let Some(root) = doc.root() {
-                                walk(pkg, root, seen, out)?;
-                            }
+                    if active.contains(&part) {
+                        return Err(SlxError::Unsupported(format!(
+                            "cyclic system reference in block SID {}: {} -> {part}",
+                            block.attr("SID").as_deref().unwrap_or("(missing)"),
+                            active.join(" -> ")
+                        )));
+                    }
+                    if let Some(&previous) = completed.get(&part) {
+                        // A shared (already completed) reference is not a cycle.
+                        // Account for its expansion at this distinct placement.
+                        check(previous, depth + 1, &part)?;
+                        Some(previous)
+                    } else if let Some(p) = pkg.part(&part) {
+                        let doc = parse_xml(&part, &p.data)?;
+                        if let Some(root) = doc.root() {
+                            active.push(part.clone());
+                            let result = walk(pkg, root, active, completed, out, depth + 1);
+                            active.pop();
+                            let result = result?;
+                            completed.insert(part, result);
+                            Some(result)
+                        } else {
+                            None
                         }
+                    } else {
+                        // Missing parts keep their existing import warning; they
+                        // are not a cycle and cannot be expanded.
+                        None
                     }
                 } else {
-                    walk(pkg, child, seen, out)?;
+                    Some(walk(pkg, child, active, completed, out, depth + 1)?)
+                };
+                if let Some(child) = child_shape {
+                    shape.depth = shape.depth.max(1 + child.depth);
+                    shape.systems = shape.systems.saturating_add(child.systems);
+                    shape.blocks = shape.blocks.saturating_add(child.blocks);
                 }
             }
+            check(shape, depth, active.last().map_or("", String::as_str))?;
         }
-        Ok(())
+        Ok(shape)
     }
     let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    let root = if split {
-        pkg.part(ROOT_SYS)
-            .map(|p| parse_xml(ROOT_SYS, &p.data))
-            .transpose()?
-    } else {
-        pkg.part(BD).map(|p| parse_xml(BD, &p.data)).transpose()?
-    };
+    let mut completed = BTreeMap::new();
+    let root_part = if split { ROOT_SYS } else { BD };
+    let root = pkg
+        .part(root_part)
+        .map(|p| parse_xml(root_part, &p.data))
+        .transpose()?;
     if let Some(doc) = root {
-        if split {
-            if let Some(sys) = doc.root() {
-                walk(pkg, sys, &mut seen, &mut out)?;
-            }
-        } else if let Some(sys) = doc
-            .root()
-            .and_then(|r| {
-                r.children_named("Model")
-                    .next()
-                    .or(if r.name == "Model" { Some(r) } else { None })
-            })
-            .and_then(|m| m.children_named("System").next())
-        {
-            walk(pkg, sys, &mut seen, &mut out)?;
+        let system = if split {
+            doc.root()
+        } else {
+            doc.root()
+                .and_then(|r| {
+                    r.children_named("Model").next().or(if r.name == "Model" {
+                        Some(r)
+                    } else {
+                        None
+                    })
+                })
+                .and_then(|m| m.children_named("System").next())
+        };
+        if let Some(sys) = system {
+            walk(
+                pkg,
+                sys,
+                &mut vec![root_part.into()],
+                &mut completed,
+                &mut out,
+                0,
+            )?;
         }
     }
     Ok(out)
@@ -780,6 +847,58 @@ impl Reader<'_> {
             self.report.info.push(format!(
                 "{full}: PID Controller library block mapped to PIDController"
             ));
+        } else if (bt == "Reference" && source == REPEATING_SOURCE) || bt == "RepeatingSequence" {
+            bt = "RepeatingSequence".into();
+            let inst: BTreeMap<String, String> =
+                b.children_named("InstanceData").flat_map(p_map).collect();
+            for k in REPEATING_PARAMS
+                .into_iter()
+                .chain(["SampleTime", "OutDataTypeStr"])
+            {
+                if let Some(v) = inst.get(k).or_else(|| ps.get(k)) {
+                    params.insert(k.into(), v.clone());
+                }
+                let effective = b
+                    .children_named("InstanceData")
+                    .flat_map(|parent| parent.children_named("P"))
+                    .filter(|p| p.attr("Name").as_deref() == Some(k))
+                    .last()
+                    .or_else(|| {
+                        b.children_named("P")
+                            .filter(|p| p.attr("Name").as_deref() == Some(k))
+                            .last()
+                    });
+                if effective.is_some_and(|p| {
+                    p.children
+                        .iter()
+                        .any(|node| matches!(node, XmlNode::Element(_)))
+                }) {
+                    params.insert("__repeating_unsupported_xml".into(), "true".into());
+                }
+            }
+            let nested_identity = ["SourceBlock", "SourceType", "LibrarySourceBlock"]
+                .iter()
+                .any(|key| {
+                    b.children_named("P")
+                        .filter(|p| p.attr("Name").as_deref() == Some(*key))
+                        .last()
+                        .is_some_and(|p| {
+                            p.children.iter().any(|n| matches!(n, XmlNode::Element(_)))
+                        })
+                });
+            if nested_identity
+                || (!source.is_empty() && source != REPEATING_SOURCE)
+                || b.children_named("Mask").next().is_some()
+                || b.children_named("System").next().is_some()
+                || ps
+                    .get("SourceType")
+                    .is_some_and(|v| v != "Repeating Sequence")
+                || ps
+                    .get("LibrarySourceBlock")
+                    .is_some_and(|v| v != REPEATING_SOURCE)
+            {
+                params.insert("__repeating_unsupported_xml".into(), "true".into());
+            }
         } else if bt == "Reference" && source == RAMP_SOURCE {
             // Ramp is a masked library block; its values are in InstanceData (#171).
             bt = "Ramp".into();
@@ -821,6 +940,66 @@ impl Reader<'_> {
             for p in s.params {
                 if let Some(v) = ps.get(p.name) {
                     params.insert(p.name.to_string(), v.clone());
+                }
+            }
+            // Blocks that read SampleTime in lowering keep explicit timing
+            // from SLX even when their editor spec does not list the parameter.
+            if LOWERED_SAMPLE_TIME_BLOCKS.contains(&bt.as_str()) {
+                if let Some(v) = ps.get("SampleTime") {
+                    params.insert("SampleTime".into(), v.clone());
+                }
+            }
+            // The Sqrt editor exposes its supported operator. Keep explicit
+            // execution settings from SLX as well, so lowering can reject
+            // unsupported numeric modes rather than quietly use defaults.
+            // Omitted settings remain omitted for older JSON/SLX round trips.
+            if bt == "Sqrt" {
+                for name in [
+                    "OutputSignalType",
+                    "SampleTime",
+                    "SqrtAlgorithmType",
+                    "RSqrtAlgorithmType",
+                    "RsqrtAlgorithmType",
+                    "NumberOfDataPoints",
+                    "Iterations",
+                    "IntermediateResultsDataTypeStr",
+                    "OutDataTypeStr",
+                    "OutMin",
+                    "OutMax",
+                    "RndMeth",
+                    "LockScale",
+                    "SaturateOnIntegerOverflow",
+                ] {
+                    if let Some(v) = ps.get(name) {
+                        params.insert(name.to_string(), v.clone());
+                    }
+                }
+            }
+            if bt == "Selector" {
+                for (_, alias) in sim_core::library::SELECTOR_PARAM_ALIASES {
+                    if let Some(raw) = ps.get(alias) {
+                        params.insert(alias.into(), raw.clone());
+                    }
+                }
+                // p_map uses the last effective P and text() alone ignores
+                // nested elements; never mistake such content for a plain cell.
+                for key in s.params.iter().map(|p| p.name).chain(
+                    sim_core::library::SELECTOR_PARAM_ALIASES
+                        .iter()
+                        .map(|(_, alias)| *alias),
+                ) {
+                    if b.children_named("P")
+                        .filter(|p| p.attr("Name").as_deref() == Some(key))
+                        .last()
+                        .is_some_and(|p| {
+                            p.children.iter().any(|n| matches!(n, XmlNode::Element(_)))
+                        })
+                    {
+                        params.insert(
+                            format!("{}{key}", sim_core::library::SELECTOR_NESTED_PREFIX),
+                            "true".into(),
+                        );
+                    }
                 }
             }
         } else {
@@ -1860,8 +2039,39 @@ fn branch_el(
     v
 }
 
+/// Block types whose lowering reads `SampleTime`; explicit timing survives SLX
+/// import/save/reopen even when the editor spec does not expose the parameter (#330).
+const LOWERED_SAMPLE_TIME_BLOCKS: [&str; 24] = [
+    "Constant",
+    "Step",
+    "Gain",
+    "Sum",
+    "Product",
+    "Abs",
+    "Signum",
+    "Math",
+    "Sqrt",
+    "MinMax",
+    "DeadZone",
+    "Relay",
+    "RelationalOperator",
+    "Logic",
+    "Trigonometry",
+    "Lookup_n-D",
+    "DataTypeConversion",
+    "UnitDelay",
+    "Delay",
+    "DiscreteTransferFcn",
+    "DiscreteIntegrator",
+    "ZeroOrderHold",
+    "Selector",
+    "Sin",
+];
+
 /// Library path of the Ramp block (#171).
 const RAMP_SOURCE: &str = "simulink/Sources/Ramp";
+const REPEATING_SOURCE: &str = "simulink/Sources/Repeating Sequence";
+const REPEATING_PARAMS: [&str; 2] = ["rep_seq_t", "rep_seq_y"];
 /// Mask parameters of the Ramp block, as named in its InstanceData.
 const RAMP_PARAMS: [&str; 3] = ["slope", "start", "InitialOutput"];
 
@@ -1875,9 +2085,10 @@ pub(crate) fn system_el(
     for b in &sys.blocks {
         let mut e = XmlElement::new("Block");
         let ramp = b.block_type == "Ramp";
+        let repeating = b.block_type == "RepeatingSequence";
         let (bt, extra) = if b.block_type == "PIDController" {
             ("Reference", true)
-        } else if ramp {
+        } else if ramp || repeating {
             ("Reference", false)
         } else {
             (b.block_type.as_str(), false)
@@ -1928,6 +2139,19 @@ pub(crate) fn system_el(
                 }
             }
             e.push(inst);
+        } else if repeating {
+            e.push(p_el("SourceBlock", REPEATING_SOURCE));
+            e.push(p_el("SourceType", "Repeating Sequence"));
+            let mut inst = XmlElement::new("InstanceData");
+            for k in REPEATING_PARAMS
+                .into_iter()
+                .chain(["SampleTime", "OutDataTypeStr"])
+            {
+                if let Some(v) = b.params.get(k) {
+                    inst.push(p_el(k, v));
+                }
+            }
+            e.push(inst);
         } else if ramp {
             e.push(p_el("SourceBlock", RAMP_SOURCE));
             e.push(p_el("SourceType", "Ramp"));
@@ -1939,7 +2163,7 @@ pub(crate) fn system_el(
             }
             e.push(inst);
         }
-        if extra || ramp {
+        if extra || ramp || repeating {
             if let Some(v) = b.params.get("Commented") {
                 e.push(p_el("Commented", v));
             }
@@ -2003,6 +2227,16 @@ pub fn write_slx_bytes(
     model: &Model,
     preserved: Option<&PreservedData>,
 ) -> Result<Vec<u8>, SlxError> {
+    if preserved.is_none() && contains_nested_selector(&model.root) {
+        return Err(SlxError::Unsupported(
+            "cannot write unsupported nested Selector XML without its original SLX package".into(),
+        ));
+    }
+    if preserved.is_none() && contains_unsupported_repeating(&model.root) {
+        return Err(SlxError::Unsupported(
+            "cannot export unsupported Repeating Sequence XML without original package".into(),
+        ));
+    }
     if let Some(preserved) = preserved {
         if contains_assertion(&model.root) {
             require_local_assert_control(&preserved.package)?;
@@ -2016,6 +2250,27 @@ pub fn write_slx_bytes(
         model,
         &crate::create::utc_now(),
     ))
+}
+
+pub(crate) fn contains_nested_selector(system: &System) -> bool {
+    system.blocks.iter().any(|block| {
+        sim_core::library::selector_has_nested_xml(block)
+            || block.system.as_ref().is_some_and(contains_nested_selector)
+    })
+}
+
+pub(crate) fn unsupported_repeating(block: &Block) -> bool {
+    block.block_type == "RepeatingSequence"
+        && block.params.contains_key("__repeating_unsupported_xml")
+}
+pub(crate) fn contains_unsupported_repeating(system: &System) -> bool {
+    system.blocks.iter().any(|block| {
+        unsupported_repeating(block)
+            || block
+                .system
+                .as_ref()
+                .is_some_and(contains_unsupported_repeating)
+    })
 }
 
 /// Writes an SLX file (never overwrites an existing file).

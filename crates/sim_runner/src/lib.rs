@@ -2,6 +2,7 @@
 #![warn(missing_docs)]
 
 pub mod assertion;
+mod pipe;
 pub mod process;
 pub mod python;
 pub mod results;

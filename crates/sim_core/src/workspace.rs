@@ -6,7 +6,7 @@
 //!
 //! Definitions are evaluated in dependency order; cycles, unknown identifiers and
 //! dependencies on broken variables are reported per variable (#155, DES-07 §1.3).
-use crate::expr::{identifiers, parse_value_in, Value};
+use crate::expr::{identifiers_with_known_variables, parse_value_in, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Names that cannot be used as variables (built-in constants of the expression language).
@@ -87,7 +87,7 @@ impl Workspace {
                 errors.insert(name.clone(), "invalid variable name".into());
                 continue;
             }
-            match identifiers(expr) {
+            match identifiers_with_known_variables(expr, |n| defs.contains_key(n)) {
                 Ok(ids) => {
                     let d = ids
                         .iter()

@@ -131,6 +131,8 @@ pub struct AppState {
     pub code_view: Option<CodeViewState>,
     /// Incremented on every model change.
     pub revision: u64,
+    /// Identity of the current document, changed only on successful New/Open.
+    pub document_generation: u64,
     /// `revision` when the current or most recent run was started.
     run_started_revision: Option<u64>,
     /// Library Browser search text.
@@ -178,6 +180,7 @@ impl AppState {
             scope_reset: false,
             code_view: None,
             revision: 0,
+            document_generation: 0,
             run_started_revision: None,
             library_filter: String::new(),
             python_error: None,
@@ -199,6 +202,8 @@ impl AppState {
         self.revision += 1;
         if self.doc.model.system(&self.doc.path).is_none() {
             self.doc.path = SystemPath::root();
+            self.quick_insert = None;
+            self.canvas.reset_interaction();
         }
         let sys = self
             .doc
@@ -323,6 +328,9 @@ impl AppState {
 
     /// Dialog button pressed.
     pub fn param_dialog_press(&mut self, b: DialogButton) {
+        if self.modal_open() {
+            return;
+        }
         let Some(d) = self.param_dialog.as_mut() else {
             return;
         };
@@ -348,6 +356,9 @@ impl AppState {
 
     /// Reads `path` and adds its assignments to the open Model Variables dialog (#158).
     pub fn import_m_into_variables_dialog(&mut self, path: &Path) -> Result<(), String> {
+        if self.modal_open() {
+            return Ok(());
+        }
         let Some(d) = self.variables_dialog.as_mut() else {
             return Ok(());
         };
@@ -364,6 +375,9 @@ impl AppState {
 
     /// Model Variables dialog button pressed.
     pub fn variables_dialog_press(&mut self, b: DialogButton) {
+        if self.modal_open() {
+            return;
+        }
         let Some(d) = self.variables_dialog.as_mut() else {
             return;
         };
@@ -382,6 +396,9 @@ impl AppState {
 
     /// Settings dialog button pressed.
     pub fn settings_dialog_press(&mut self, b: DialogButton) {
+        if self.modal_open() {
+            return;
+        }
         let Some(d) = self.settings_dialog.as_mut() else {
             return;
         };
@@ -497,6 +514,7 @@ impl AppState {
         let child = self.doc.path.child(sid);
         if self.doc.model.system(&child).is_some() {
             self.doc.path = child;
+            self.quick_insert = None;
             self.canvas.clear_selection();
             self.canvas.reset_interaction();
             let sys = self.current_system().clone();
@@ -507,6 +525,7 @@ impl AppState {
     /// Go to the parent system.
     pub fn go_to_parent(&mut self) {
         if let Some(last) = self.doc.path.0.pop() {
+            self.quick_insert = None;
             self.canvas.selection.select_only_block(last);
             self.canvas.reset_interaction();
         }
@@ -544,8 +563,17 @@ impl AppState {
         self.run_started_revision = None;
         self.diagnostics.clear();
         self.open_scopes.clear();
+        // These dialogs hold drafts and the popup holds coordinates belonging
+        // to the previous document. Never apply them to the replacement model.
         self.param_dialog = None;
+        self.settings_dialog = None;
+        self.variables_dialog = None;
+        self.quick_insert = None;
+        self.import_report = None;
+        self.scope_reset = false;
+        self.fit_pending = false;
         self.code_view = None;
+        self.document_generation = self.document_generation.wrapping_add(1);
         self.revision += 1;
     }
 
@@ -677,12 +705,22 @@ impl AppState {
 
     /// All points of Scope `sid` from the current results; computed once per result set.
     pub fn scope_series_cached(&mut self, sid: BlockId) -> &[crate::scope::ScopeSeries] {
+        self.scope_data_cached(sid).0
+    }
+
+    /// Cached plot points plus the original, unfiltered run data used by waveform cursors.
+    pub fn scope_data_cached(
+        &mut self,
+        sid: BlockId,
+    ) -> (&[crate::scope::ScopeSeries], Option<&SimResults>) {
         let Some(results) = self.results.as_ref() else {
-            return &[];
+            return (&[], None);
         };
-        self.scope_cache
+        let series = self
+            .scope_cache
             .entry(sid)
-            .or_insert_with(|| crate::scope::scope_series(results, sid))
+            .or_insert_with(|| crate::scope::scope_series(results, sid));
+        (series, Some(results))
     }
 
     /// Text of the unsaved-changes dialog for the pending action; None when no dialog is open.
@@ -699,6 +737,59 @@ impl AppState {
     /// True while a modal dialog is open; the canvas must ignore keyboard and pointer input.
     pub fn modal_open(&self) -> bool {
         self.confirm.is_some()
+    }
+
+    /// Commits a pending toolbar editor value before any document-consuming
+    /// action in the same frame. None refuses document-consuming actions (modal
+    /// or invalid draft). A requested Stop still cancels an active run when an
+    /// invalid draft is refused; no model change or revision bump occurs.
+    pub(crate) fn prepare_strip_actions(
+        &mut self,
+        mut actions: Vec<crate::toolstrip::StripAction>,
+    ) -> Option<Vec<crate::toolstrip::StripAction>> {
+        use crate::toolstrip::StripAction;
+        if self.modal_open() {
+            return None;
+        }
+        let mut stop = None;
+        actions.retain(|action| {
+            if let StripAction::SetStopTime(text) = action {
+                stop = Some(text.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(text) = stop {
+            let stop_requested = actions.contains(&StripAction::Stop);
+            let Ok(value) = text.trim().parse::<f64>() else {
+                self.status = format!("Invalid stop time '{text}'");
+                if stop_requested && self.sim.is_running() {
+                    self.stop_run();
+                }
+                return None;
+            };
+            if !value.is_finite() || value <= self.doc.model.config.start_time {
+                self.status = format!(
+                    "Invalid stop time '{text}': must be finite and greater than start time"
+                );
+                if stop_requested && self.sim.is_running() {
+                    self.stop_run();
+                }
+                return None;
+            }
+            if value != self.doc.model.config.stop_time {
+                let mut config = self.doc.model.config.clone();
+                config.stop_time = value;
+                if !self.execute(Command::SetConfig { config }) {
+                    if stop_requested && self.sim.is_running() {
+                        self.stop_run();
+                    }
+                    return None;
+                }
+            }
+        }
+        Some(actions)
     }
 
     /// Requests an action that may discard changes.

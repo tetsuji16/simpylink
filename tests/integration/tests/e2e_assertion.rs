@@ -193,3 +193,145 @@ fn integrator_derivative_stages_do_not_trigger_assertion_side_effects() {
     assert_close(&r.time, &[0.0, 2.0], 0.0);
     assert_close(&r.channels[0].values, &[1.0, -1.0], 1e-12);
 }
+
+#[test]
+fn continuous_assertion_observes_explicit_discrete_held_value_not_live_input() {
+    let mut m = assertion_model("Step", &[("Time", "0.25"), ("Before", "1"), ("After", "0")]);
+    m.config.stop_time = 1.0;
+    m.config.output_step = 0.25;
+    let mut gain = new_block(&m.root, "Gain", BlockId(4), Point::new(20.0, 30.0)).unwrap();
+    gain.params.insert("Gain".into(), "1".into());
+    gain.params.insert("SampleTime".into(), "0.5".into());
+    m.root.blocks.push(gain);
+    m.root.lines = vec![wire(1, 1, 4), wire(2, 4, 2), wire(3, 4, 3)];
+    m.next_sid = 5;
+    m.next_line_id = 4;
+    set(&mut m, 2, "SampleTime", "0");
+    set(&mut m, 2, "stopWhenAssertionFail", "off");
+    let ir = sim_ir::compile(&m).unwrap().ir;
+    let gain = ir.blocks.iter().find(|b| b.sid == BlockId(4)).unwrap();
+    let assertion = ir.blocks.iter().find(|b| b.sid == BlockId(2)).unwrap();
+    assert!(gain.held_output.is_some());
+    assert!(assertion.held_output.is_none());
+    let (out, r) = execute(&m);
+    assert_eq!(out.status, RunStatus::Succeeded, "{out:?}");
+    let warnings = sim_runner::assertion_warnings(&out.stderr);
+    assert_eq!(warnings.count(), 1);
+    assert_eq!(warnings.warnings[0].time, 0.5);
+    let r = r.unwrap();
+    assert_close(&r.time, &[0.0, 0.25, 0.5, 0.75, 1.0], 0.0);
+    assert_close(&r.channels[0].values, &[1.0, 1.0, 0.0, 0.0, 0.0], 0.0);
+    set(&mut m, 2, "stopWhenAssertionFail", "on");
+    let (out, _) = execute(&m);
+    match out.status {
+        RunStatus::Failed { message, .. } => {
+            assert!(message.contains("SID 2) failed at t=0.5"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn assertion_detects_indexed_workspace_nonoutput_knot_once() {
+    let mut m = assertion_model(
+        "FromWorkspace",
+        &[
+            ("VariableName", "input_table"),
+            ("OutputAfterFinalValue", "Holding final value"),
+        ],
+    );
+    m.variables.insert("values".into(), "[1 0 1]".into());
+    m.variables.insert(
+        "input_table".into(),
+        "[0 values(1);0.4 values(2);1 values(3)]".into(),
+    );
+    set(&mut m, 2, "stopWhenAssertionFail", "off");
+    let (out, r) = execute(&m);
+    assert_eq!(out.status, RunStatus::Succeeded, "{out:?}");
+    let warnings = sim_runner::assertion_warnings(&out.stderr);
+    assert_eq!(warnings.count(), 1);
+    assert_eq!(warnings.warnings[0].time, 0.4);
+    let r = r.unwrap();
+    assert_eq!(r.time, [0.0, 0.5, 1.0, 1.5, 2.0]);
+    assert_close(
+        &r.channels[0].values,
+        &[1.0, 1.0 / 6.0, 1.0, 1.0, 1.0],
+        1e-12,
+    );
+    set(&mut m, 2, "stopWhenAssertionFail", "on");
+    let (out, _) = execute(&m);
+    match out.status {
+        RunStatus::Failed { message, .. } => {
+            assert!(message.contains("SID 2) failed at t=0.4"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn actual_zero_crossing_restart_does_not_repeat_assertion_checks_at_solver_probes() {
+    let mut m = load_fixture("switch_clock_integrator");
+    m.config.stop_time = 2.0;
+    m.config.output_step = 0.5;
+    let mut assertion =
+        new_block(&m.root, "Assertion", BlockId(7), Point::new(200.0, 30.0)).unwrap();
+    assertion
+        .params
+        .insert("stopWhenAssertionFail".into(), "off".into());
+    m.root.blocks.push(assertion);
+    m.root.lines.push(wire(6, 4, 7));
+    m.next_sid = 8;
+    m.next_line_id = 7;
+    let ir = sim_ir::compile(&m).unwrap().ir;
+    let code = sim_codegen_py::generate(&ir, &sim_codegen_py::CodegenOptions::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join(&code.file_name);
+    std::fs::write(&script, code.source).unwrap();
+    let env = discover_python(&RunnerConfig::default()).unwrap();
+    let probe = std::process::Command::new(&env.program)
+        .args(&env.prefix_args)
+        .arg("-c")
+        .arg(
+            r#"
+import runpy, sys
+m = runpy.run_path(sys.argv[1])
+g = m['simulate'].__globals__
+original_check = g['_check_assertions']
+original_solve = g['solve_ivp']
+checks, roots = [], []
+def check(t, y, hits, first, warned):
+    checks.append((t, first))
+    original_check(t, y, hits, first, warned)
+def solve(*args, **kwargs):
+    sol = original_solve(*args, **kwargs)
+    if sol.status == 1:
+        for event, times in zip(kwargs['events'], sol.t_events):
+            if getattr(event, 'direction', 0.0) != 1:
+                roots.extend(times)
+    return sol
+g['_check_assertions'] = check
+g['solve_ivp'] = solve
+times, values = m['simulate']()
+assert checks == [(0.0, True), (0.5, False), (1.0, False), (1.5, False), (2.0, False)], checks
+assert any(abs(t-1.234) < 1e-9 for t in roots), roots
+assert list(times) == [0., 0.5, 1., 1.5, 2.]
+assert abs(values[-1, 0] - 0.766) < 1e-9, values
+"#,
+        )
+        .arg(&script)
+        .output()
+        .unwrap();
+    assert!(
+        probe.status.success(),
+        "{}",
+        String::from_utf8_lossy(&probe.stderr)
+    );
+    let stderr: Vec<String> = String::from_utf8_lossy(&probe.stderr)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let warnings = sim_runner::assertion_warnings(&stderr);
+    assert_eq!(warnings.count(), 1);
+    assert_eq!(warnings.warnings[0].sid, 7);
+    assert_eq!(warnings.warnings[0].time, 0.0);
+}

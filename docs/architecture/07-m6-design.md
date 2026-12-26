@@ -44,7 +44,7 @@
 | 要素ごと演算子 | `.*` `./` `.^` はスカラー同士では `*` `/` `^` と同じ。行列が絡むと従来通り `matrix arithmetic is not supported` |
 | 転置 | 後置 `'`：行列値の転置。スカラーはそのまま |
 | 関数（引数はスカラー、戻りはスカラー） | 1 引数：`sin cos tan asin acos atan sinh cosh tanh exp log log10 log2 sqrt abs sign floor ceil round fix`。2 引数：`atan2 mod rem min max hypot power` |
-| 関数のエラー | 未知の関数 `unknown function 'foo'`、引数の数 `function 'atan2' expects 2 arguments`、行列引数 `function 'sin' expects scalar arguments`、変数の後ろに `(` → `indexing is not supported` |
+| 関数のエラー | 未知の関数 `unknown function 'foo'`、引数の数 `function 'atan2' expects 2 arguments`、行列引数 `function 'sin' expects scalar arguments`、変数の後ろに `(` → 1始まりのスカラー読み取り添字（範囲・整数条件を検証。複数要素やコロン／end／論理添字・添字代入は未対応） |
 | 依存の列挙 | `pub fn identifiers(src: &str) -> Result<BTreeSet<String>, ExprError>`：関数名（直後が `(`）と組込み定数を除いた識別子の集合 |
 
 `mod(a,b)` = MATLAB の mod（`a - floor(a/b)*b`、b=0 なら a）。`rem(a,b)` = `a - fix(a/b)*b`（b=0 なら a）。`round` は 0.5 を 0 から遠ざける方向（MATLAB と同じ。Rust の `f64::round` と同じ）。NaN になる結果は従来通りエラー。
@@ -93,10 +93,10 @@ MODEL_VARIABLES = {
 
 ## 2. 固定ステップソルバー（#99）
 
-### 2.1 データ（骨格で実装済み）
+### 2.1 データ（実装済み）
 - `SolverKind::{FixedDiscrete, Ode1, Ode2, Ode3, Ode4, Ode5}`、`is_fixed_step()`、`simulink_name()`、`SimConfig::fixed_step: Option<f64>`（None = auto）、`IrConfig::fixed_step`。
 - `solver_method()`：`"discrete" | "ode1" … "ode5"`。
-- 骨格の compile は固定ステップを `E_UNSUPPORTED_FEATURE`（`solver '…' is not implemented yet`）で拒否する。
+- compile は固定ステップ5種類と FixedDiscrete を受理し、§2.2 に従い検証する。
 
 ### 2.2 刻み幅の決定（compile）
 - `fixed_step = Some(h)`：`h` が有限の正数で、最短往復10進表現で `h <= stop - start`、でなければ `E_INVALID_CONFIG`。
@@ -107,8 +107,9 @@ MODEL_VARIABLES = {
 
 ### 2.3 実行（固定ランタイムの改訂）
 - 生成ファイルの設定節に `FIXED_STEP = <h>`（可変ステップは `FIXED_STEP = None`）を **常に** 出す。→ 全ゴールデン（`tests/fixtures/expected/*.py`）に1行増える（設計変更による更新であり、期待値の根拠は本節）。
-- `major_time_points()`：`FIXED_STEP` が None でなければ、`{ START + k*h | k ≥ 0, START + k*h ≤ STOP }` の点を `"step"` 種別として追加。出力・固定刻み・離散ヒットの格子は設定値の十進表記から作り、各時刻を最後に一度だけ浮動小数点に変換する。格子上の時刻が厳密に一致する場合のみまとめ、出力には終了時刻も一度だけ含める。異なる時刻を浮動小数点で区別できない場合は、サンプルを黙って欠落させずにエラーとする。この契約は主要時刻の列挙に限り、各ブロック内部の判定許容誤差や、IRにおけるブレークポイント抽出は別途検証する。
-- `simulate()` の積分部分：`SOLVER in FIXED_METHODS`（`("ode1","ode2","ode3","ode4","ode5")`）なら `solve_ivp` の代わりに `x = fixed_step(f, t, t_next, x, SOLVER)`：区間長 `H = t_next - t` を1ステップとして Butcher 表で進める（主要時刻の間隔は h 以下なので、1 区間 = 1 ステップ）。`"discrete"` は積分しない。
+- `major_time_points()`：`FIXED_STEP` が None でなければ、`{ START + k*h | k ≥ 0, START + k*h ≤ STOP }` の点を `"step"` 種別として追加。出力・固定刻み・離散ヒットの格子は設定値の十進表記から作り、各時刻を最後に一度だけ浮動小数点に変換する。格子上の時刻が厳密に一致する場合のみまとめ、出力には終了時刻も一度だけ含める。指定刻みや独立イベントの異なる時刻を浮動小数点で区別できない場合は、サンプルを黙って欠落させずにエラーとする。ただし自動範囲50分割の積分点は §2.2 の規則で統合する。この契約は主要時刻の列挙に限り、各ブロック内部の判定許容誤差や、IRにおけるブレークポイント抽出は別途検証する。
+- 生成コードのランタイム format 1 を継続使用する（別 format 2 は不要）。固定ステップの積分は NumPy の明示ループで実行し、`solve_ivp` は呼ばない。生成ファイルの共通 SciPy import と既存ランナーの環境要件は維持する。
+- `simulate()` の積分部分：`SOLVER in FIXED_METHODS`（`("ode1","ode2","ode3","ode4","ode5")`）なら `solve_ivp` の代わりに `x = fixed_step(f, t, t_next - t, x, SOLVER)`：区間長 `H = t_next - t` を1ステップとして Butcher 表で進める（主要時刻の間隔は h 以下なので、1 区間 = 1 ステップ）。`"discrete"` は積分しない。
 - Butcher 表（係数はランタイムに定数として持つ）：
 
 | method | c | A（下三角、行ごと） | b |
@@ -128,6 +129,7 @@ MODEL_VARIABLES = {
 [9017/3168, −355/33, 46732/5247, 49/176, −5103/18656]
 [35/384, 0, 500/1113, 125/192, −2187/6784, 11/84]
 ```
+- #99 の確定期待値：dx/dt=1−x、x(0)=0、h=0.1、ode4 の10ステップで 1−x は各ステップ 72387/80000 倍となり、x(1)=1−(72387/80000)^10 ≈ 0.6321202255875016。解析的な差分値を `e2e_fixed_step.rs` の独立したオラクルとし、出力点は0,1のみ、実際の固定ステップ10回、solve_ivp未呼出を確認する。これは設計値との比較であり、ネイティブ Simulink R2026b 実測ではない。
 - 既知の差（互換表記「部分」）：Simulink の固定ステップでは出力は刻み時刻にしか存在しない。simpylink は OUTPUT_STEP の時刻とブレークポイントにも主要時刻を置くので、OUTPUT_STEP が h の倍数でない場合や Step の時刻が刻みにない場合は値がずれうる。
 
 ### 2.4 SLX・GUI
@@ -176,7 +178,7 @@ pub fn propagate_widths(model: &Model, conn: &Connectivity, lowered: &BTreeMap<B
 - 対象：連続サンプル時間に解決されたブロックのうち、`Saturate`（u−U, u−L）、`Switch`（判定式の左辺−右辺）、`Abs`（u）、`Signum`（u）、`RelationalOperator`（u1−u2）、`MinMax`（2 入力：u1−u2）、`DeadZone`（u−U, u−L）。
 - `SimConfig::zero_crossing: bool`（既定 true、format v2 の項目に追加。false のとき JSON に出す）。Model Settings にチェックボックス。
 - IR：`SimIr::zero_crossings: Vec<IrZeroCrossing { block_sid: BlockId, index: u32 }>`、生成 Python に `NUM_ZERO_CROSSINGS` と `def zero_crossing_signals(t, x, d, t_seg)`（`compute_outputs` を呼び、各 ZC 量のリストを返す）。0 個なら関数は出さず `NUM_ZERO_CROSSINGS = 0` のみ（ランタイム改訂でゴールデンに1行増える）。
-- ランタイム：`NUM_ZERO_CROSSINGS > 0` かつ可変ステップのとき、`solve_ivp(..., events=[g_0, …])`（各 `terminal = True`）。イベントが起きたら、その時刻・状態で区間を打ち切り、そこを新しい主要時刻（出力なし）として処理を続ける（`compute_outputs` → 次区間）。同一時刻での連続イベントは 1e-12 進めて再開（無限ループ防止、1 区間あたり最大 1000 回で `SimulationError`）。
+- ランタイム：`NUM_ZERO_CROSSINGS > 0` かつ可変ステップのとき、`solve_ivp(..., events=[g_0, …])`（各 `terminal = True`）。イベント位置から、その時刻まで左側の端点評価で再積分し、次の表現可能時刻へ右側の端点評価で積分して再開する（`math.nextafter`）。飛ばした時間を状態から欠落させない。イベントが区間終了点ならそこで終了し、同一時刻・繰返しイベントでも1区間あたり最大1000回で `SimulationError`。ゼロに留まる信号は離脱イベントで再有効化し、残り区間の交差監視を続ける。主要時刻のヒット、履歴書き込み、ログ、離散更新は増やさない。絶対時刻に依存したεによる時間飛ばしはしない。SciPyの根位置精度・表現可能な積分刻みの制約は残り、任意の状態依存イベントやネイティブSimulinkとの一致は未検証。
 - モード固定（Simulink の minor step でのモード保持）は **第2段**。第1段は「不連続の時刻を正確に打つ」まで。固定ステップでは使わない（Simulink と同じ）。
 
 ## 5. ブロック拡充・スカラー（#95）

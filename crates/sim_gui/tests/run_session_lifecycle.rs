@@ -65,11 +65,13 @@ fn start_algebraic_loop_is_a_compile_error() {
 fn long_run_can_be_stopped() {
     let mut model = load_from_path(&fixture("step_gain_scope.json")).expect("load fixture");
     model.name = "long_run_stop".into();
-    model.config.stop_time = 1e7;
+    // Keep scheduler allocation bounded if the test is descheduled.
+    model.config.stop_time = 250.0;
     model.config.output_step = 1e-3;
     let mut sim = SimSession::new();
     sim.start(&model).expect("start long run");
-    std::thread::sleep(Duration::from_secs(1));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(sim.is_running());
     sim.stop();
     let t0 = Instant::now();
     let mut done = None;
@@ -102,6 +104,126 @@ fn run_to_end(sim: &mut SimSession) {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert!(!sim.is_running(), "run did not finish");
+}
+
+#[test]
+fn simultaneous_sessions_of_same_model_own_independent_results_and_cleanup() {
+    let mut first_model = load_from_path(&fixture("step_gain_scope.json")).expect("load fixture");
+    // Use a unique test model name, but deliberately give both sessions the same name.
+    let unique = tempfile::tempdir().unwrap();
+    first_model.name = unique
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    first_model.config.stop_time = 1.5;
+    let mut second_model = first_model.clone();
+    second_model.config.stop_time = 250.0;
+    // Match the reported wrong terminal time, without large shared result allocations.
+    second_model.config.output_step = 1.0;
+    let mut first = SimSession::new();
+    let mut second = SimSession::new();
+    first.start(&first_model).expect("first start");
+    second.start(&second_model).expect("second start");
+    let first_dir = first.run_directories()[0].clone();
+    let second_dir = second.run_directories()[0].clone();
+    assert_ne!(
+        first_dir, second_dir,
+        "independent live sessions must own distinct directories"
+    );
+    assert!(first_dir.is_dir() && second_dir.is_dir());
+    let first_script = first.last_script.clone().unwrap();
+    let second_script = second.last_script.clone().unwrap();
+    assert_ne!(first_script, second_script);
+
+    fn terminal(sim: &mut SimSession) -> f64 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < deadline {
+            if let SimUpdate::Done {
+                results, summary, ..
+            } = sim.poll()
+            {
+                assert_eq!(
+                    summary.status,
+                    sim_runner::RunStatus::Succeeded,
+                    "{summary:?}"
+                );
+                return *results.expect("actual generated run").time.last().unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("run did not finish");
+    }
+
+    assert_eq!(terminal(&mut first), 1.5);
+    assert_eq!(terminal(&mut second), 250.0);
+    first.abandon();
+    assert!(!first_dir.exists());
+    assert!(second_dir.is_dir() && second_script.is_file());
+
+    // Exercise abandonment while both sessions are in the Running phase. Reuse
+    // the already detected interpreters; bound the canceled run like the stop
+    // regression and keep the independent run's output size small.
+    let mut canceled_model = first_model.clone();
+    canceled_model.config.stop_time = 250.0;
+    canceled_model.config.output_step = 1e-3;
+    first.start(&canceled_model).expect("start run to abandon");
+    second.start(&second_model).expect("start independent run");
+    assert!(first.is_running() && second.is_running());
+    let canceled_dir = first.run_directories().last().unwrap().clone();
+    let independent_dir = second.run_directories().last().unwrap().clone();
+    let independent_script = second.last_script.clone().unwrap();
+    let independent_source = std::fs::read(&independent_script).unwrap();
+    assert_ne!(canceled_dir, independent_dir);
+    first.abandon();
+    assert!(!first.is_running());
+    assert_eq!(first.poll(), SimUpdate::None);
+    assert!(!canceled_dir.exists());
+    assert!(second.is_running());
+    assert_eq!(
+        std::fs::read(&independent_script).unwrap(),
+        independent_source
+    );
+    assert_eq!(terminal(&mut second), 250.0);
+    drop(second);
+    assert!(!second_dir.exists());
+    assert!(!independent_dir.exists());
+}
+
+#[test]
+fn preexisting_run_directory_is_not_owned_or_overwritten() {
+    let mut model = load_from_path(&fixture("step_gain_scope.json")).expect("load fixture");
+    let unique = tempfile::tempdir().unwrap();
+    model.name = unique
+        .path()
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let foreign = run_directory(&model.name, std::process::id(), 1);
+    std::fs::create_dir_all(foreign.parent().unwrap()).unwrap();
+    std::fs::create_dir(&foreign).unwrap();
+    struct RemoveTestDirectory(PathBuf);
+    impl Drop for RemoveTestDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = RemoveTestDirectory(foreign.clone());
+    let sentinel = foreign.join("foreign.txt");
+    std::fs::write(&sentinel, "not owned by this session").unwrap();
+    let mut sim = SimSession::new();
+    sim.start(&model)
+        .expect("start must reserve another directory");
+    let owned = sim.run_directories()[0].clone();
+    assert_ne!(owned, foreign, "preexisting path is never owned");
+    sim.abandon();
+    assert!(!owned.exists());
+    assert_eq!(
+        std::fs::read_to_string(sentinel).unwrap(),
+        "not owned by this session"
+    );
 }
 
 #[test]

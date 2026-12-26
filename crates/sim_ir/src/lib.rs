@@ -8,6 +8,7 @@ pub mod lower;
 pub mod naming;
 mod pulse;
 pub mod realize;
+mod repeating;
 pub mod sample_time;
 pub mod sort;
 pub mod types;

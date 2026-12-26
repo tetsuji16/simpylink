@@ -266,6 +266,9 @@ pub fn bottom_panel(
 
 /// Block Parameters dialog.
 pub fn param_dialog(ctx: &egui::Context, st: &mut AppState) {
+    if st.modal_open() {
+        return;
+    }
     let Some(d) = st.param_dialog.as_mut() else {
         return;
     };
@@ -331,6 +334,9 @@ pub fn param_dialog(ctx: &egui::Context, st: &mut AppState) {
 
 /// Model Settings (Ctrl+E) dialog.
 pub fn settings_dialog(ctx: &egui::Context, st: &mut AppState) {
+    if st.modal_open() {
+        return;
+    }
     let Some(d) = st.settings_dialog.as_mut() else {
         return;
     };
@@ -430,6 +436,14 @@ fn solver_name(s: SolverKind) -> &'static str {
 
 /// Quick insert popup (double-click on the canvas).
 pub fn quick_insert(ctx: &egui::Context, st: &mut AppState, canvas_origin: egui::Pos2) {
+    // The app renders this popup before the confirmation modal. Its direct key
+    // polling would otherwise consume Enter/Escape behind the modal.
+    if st.modal_open() {
+        if let Some(q) = st.quick_insert.as_mut() {
+            q.focus_requested = false;
+        }
+        return;
+    }
     let Some(q) = st.quick_insert.as_mut() else {
         return;
     };
