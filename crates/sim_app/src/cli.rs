@@ -8,7 +8,7 @@ use sim_core::model::Model;
 use sim_runner::{
     check_environment, discover_python, load_results, run_blocking, RunStatus, RunnerConfig,
 };
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// Top-level CLI.
 #[derive(Parser, Debug)]
@@ -112,17 +112,104 @@ fn build(model_path: &Path) -> Result<(Model, sim_codegen_py::GeneratedCode), i3
     Ok((model, code))
 }
 
+// An output with a missing intermediate directory may resolve to an existing
+// file once that directory is created (e.g. new_sub/../model.json). Resolve a
+// prospective path for identity comparison only, never for the actual write.
+// Ambiguous/unresolvable components fall back to the ordinary filesystem check
+// after parent creation.
+fn prospective_existing_path(output: &Path) -> Option<PathBuf> {
+    let absolute = std::path::absolute(output).ok()?;
+    for ancestor in absolute.ancestors() {
+        let mut resolved = match std::fs::canonicalize(ancestor) {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        let suffix = absolute.strip_prefix(ancestor).ok()?;
+        // Some platforms already normalize ordinary parent components when
+        // making a path absolute.
+        if suffix.as_os_str().is_empty() {
+            return Some(resolved);
+        }
+        if !suffix
+            .components()
+            .any(|component| component == Component::ParentDir)
+        {
+            return None;
+        }
+        for component in suffix.components() {
+            // A file is not a traversable directory. Missing components can
+            // be folded prospectively, but never guess through other errors.
+            match std::fs::metadata(&resolved) {
+                Ok(meta) if meta.is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                _ => return None,
+            }
+            match component {
+                Component::Normal(name) => {
+                    resolved.push(name);
+                    match std::fs::canonicalize(&resolved) {
+                        Ok(path) => resolved = path,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(_) => return None,
+                    }
+                }
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::CurDir => {}
+                _ => return None,
+            }
+        }
+        return std::fs::metadata(&resolved).ok().map(|_| resolved);
+    }
+    None
+}
+
+// Code generation permits replacing a distinct output file, but it must
+// never replace the model just read as its input. Compare file identity rather
+// than path spelling ("sub/../model.json" may be the same ordinary file).
+fn check_codegen_destination(model: &Path, output: &Path) -> std::io::Result<()> {
+    let same = match std::fs::metadata(output) {
+        Ok(_) => same_file::is_same_file(model, output)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match prospective_existing_path(output) {
+                Some(existing) => same_file::is_same_file(model, existing)?,
+                None => false,
+            }
+        }
+        Err(error) => return Err(error),
+    };
+    if same {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("output must not be the input model: {}", output.display()),
+        ));
+    }
+    Ok(())
+}
+
 /// `simpylink codegen`.
 pub fn run_codegen(model: &Path, output: &Path) -> i32 {
     let (_, code) = match build(model) {
         Ok(x) => x,
         Err(c) => return c,
     };
+    if let Err(e) = check_codegen_destination(model, output) {
+        eprintln!("error[E_IO]: {e}");
+        return EXIT_IO_ERROR;
+    }
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         if let Err(e) = std::fs::create_dir_all(parent) {
             eprintln!("error[E_IO]: {e}");
             return EXIT_IO_ERROR;
         }
+    }
+    // Creating a missing intermediate directory can make a path like
+    // new_sub/../model.json resolve to the existing source. Check again now.
+    if let Err(e) = check_codegen_destination(model, output) {
+        eprintln!("error[E_IO]: {e}");
+        return EXIT_IO_ERROR;
     }
     if let Err(e) = std::fs::write(output, code.source) {
         eprintln!("error[E_IO]: {e}");

@@ -3038,6 +3038,7 @@ version = "0.4.1"
 dependencies = [
  "clap",
  "eframe",
+ "same-file",
  "serde_json",
  "sim_codegen_py",
  "sim_core",
