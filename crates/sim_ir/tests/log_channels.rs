@@ -144,3 +144,63 @@ fn root_channels_keep_their_plain_names() {
     m.next_line_id = 2;
     assert_eq!(channels(&m), ["Scope/1"]);
 }
+
+#[test]
+fn reserved_time_does_not_reallocate_unrelated_existing_aliases() {
+    let mut m = Model::new("reserved_time");
+    let mut workspace = block(1, "ToWorkspace", "Logged");
+    workspace
+        .params
+        .insert("VariableName".into(), "time".into());
+    m.root.blocks = vec![
+        workspace,
+        block(2, "Display", "Time"),
+        block(3, "Display", "time_2"),
+        block(4, "Outport", "time"),
+        block(5, "Display", "time_4"),
+    ];
+    m.next_sid = 6;
+    // The previous algorithm assigned time,Time,time_2,time_3,time_4.
+    // Only the exact reserved alias changes; none of the other identities drift.
+    let compiled = sim_ir::compile(&m).unwrap();
+    let by_sid = compiled
+        .ir
+        .logs
+        .iter()
+        .map(|log| (log.block_sid.0, log.name.as_str()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        by_sid,
+        std::collections::BTreeMap::from([
+            (1, "time_5"),
+            (2, "Time"),
+            (3, "time_2"),
+            (4, "time_3"),
+            (5, "time_4")
+        ])
+    );
+    assert_eq!(channels(&m), channels(&m));
+}
+
+#[test]
+fn vector_time_labels_do_not_conflict_with_the_exact_time_column() {
+    let mut m = Model::new("vector_time");
+    let mut source = block(1, "Constant", "Source");
+    source.params.insert("Value".into(), "[7 8]".into());
+    let mut workspace = block(2, "ToWorkspace", "Logged");
+    workspace
+        .params
+        .insert("VariableName".into(), "time".into());
+    m.root.blocks = vec![source, workspace];
+    m.root.lines = vec![line(1, 1, 2)];
+    m.next_sid = 3;
+    m.next_line_id = 2;
+    let compiled = sim_ir::compile(&m).unwrap();
+    let logs = &compiled.ir.logs;
+    assert_eq!(
+        logs.iter()
+            .map(|l| (l.name.as_str(), l.block_sid.0, l.port, l.element))
+            .collect::<Vec<_>>(),
+        vec![("time(1)", 2, 1, Some(1)), ("time(2)", 2, 1, Some(2))]
+    );
+}

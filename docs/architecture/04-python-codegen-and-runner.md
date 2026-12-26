@@ -73,7 +73,7 @@ Transport Delay を含むモデルでは `major_time_points(exact=True)` が既�
 
 ### 5.1 `results.csv`
 - UTF-8、改行 `\n`、区切り `,`、引用符なし。
-- 1行目ヘッダ：`time` + LOG_CHANNELS の name。
+- 1行目ヘッダ：`time` + LOG_CHANNELS の name。列名は大文字・小文字を区別して一意とし、時刻列の正確な名前 `time` は予約する（#350）。既存の信号名の重複解消後、信号名が `time` の場合だけ、他の確定済みの信号名を変えずに最初の未使用の `time_2`, `time_3`, … を付与する。メタデータの SID・ポートは変更しない。
 - 数値は Python `repr(float(v))`：`6.0`, `0.30000000000000004`, `nan`, `inf`, `-inf`。
 - 行数 = 1 + num_samples。
 
