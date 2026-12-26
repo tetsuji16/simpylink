@@ -199,18 +199,37 @@ fn dangling_line_and_unconnected_scope_are_reported() {
 }
 
 #[test]
-fn control_characters_in_a_block_name_are_reported() {
+fn lf_is_allowed_only_in_block_display_names() {
     let mut model = fixture("step_gain_scope");
     model.root.blocks[1].name = "a\nb".into();
-    let diagnostics = validate_model(&model);
-    assert!(
-        diagnostics.iter().any(|d| {
-            d.code == E_INVALID_NAME
-                && d.message == "name must not contain control characters"
-                && d.location.block == Some(BlockId(2))
-        }),
-        "{diagnostics:?}"
-    );
+    assert!(!codes(&model).contains(&E_INVALID_NAME.to_string()));
+    // Identical display names still conflict; variants are not normalized.
+    model.root.blocks[0].name = "a b".into();
+    model.root.blocks[2].name = "ab".into();
+    assert!(!codes(&model).contains(&E_DUPLICATE_BLOCK_NAME.to_string()));
+    model.root.blocks[0].name = "a\nb".into();
+    assert!(codes(&model).contains(&E_DUPLICATE_BLOCK_NAME.to_string()));
+    model.root.lines[0].name = "sig\nnal".into();
+    assert!(validate_model(&model)
+        .iter()
+        .any(|d| { d.code == E_INVALID_NAME && d.location.line == Some(LineId(1)) }));
+}
+
+#[test]
+fn other_control_characters_in_a_block_name_are_reported() {
+    for c in ['\t', '\r', '\0', '\u{007f}', '\u{2028}', '\u{2029}'] {
+        let mut model = fixture("step_gain_scope");
+        model.root.blocks[1].name = format!("a{c}b");
+        let diagnostics = validate_model(&model);
+        assert!(
+            diagnostics.iter().any(|d| {
+                d.code == E_INVALID_NAME
+                    && d.message == "name must not contain control characters"
+                    && d.location.block == Some(BlockId(2))
+            }),
+            "{c:?}: {diagnostics:?}"
+        );
+    }
 }
 
 #[test]
@@ -223,16 +242,18 @@ fn unicode_line_separators_count_as_control_characters() {
 #[test]
 fn an_empty_block_name_is_reported() {
     let mut model = fixture("step_gain_scope");
-    model.root.blocks[1].name.clear();
-    let diagnostics = validate_model(&model);
-    assert!(
-        diagnostics.iter().any(|d| {
-            d.code == E_INVALID_NAME
-                && d.message == "name must not be empty"
-                && d.location.block == Some(BlockId(2))
-        }),
-        "{diagnostics:?}"
-    );
+    for empty in ["", "\n", "\n\n"] {
+        model.root.blocks[1].name = empty.into();
+        let diagnostics = validate_model(&model);
+        assert!(
+            diagnostics.iter().any(|d| {
+                d.code == E_INVALID_NAME
+                    && d.message == "name must not be empty"
+                    && d.location.block == Some(BlockId(2))
+            }),
+            "{diagnostics:?}"
+        );
+    }
 }
 
 #[test]
