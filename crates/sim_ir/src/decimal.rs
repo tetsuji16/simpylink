@@ -57,3 +57,23 @@ pub(crate) fn automatic_step(start: f64, stop: f64) -> Option<f64> {
     let coefficient = (stop.at_scale(scale) - start.at_scale(scale)) * BigInt::from(2u8);
     format!("{coefficient}e-{}", scale + 2).parse().ok()
 }
+
+/// Whether a finite configured start time lies on a nonnegative sample grid.
+/// Matches the runtime's exact decimal rate/offset identities.
+pub(crate) fn is_sample_hit(time: f64, period: f64, offset: f64) -> bool {
+    if !time.is_finite()
+        || !period.is_finite()
+        || period <= 0.0
+        || !offset.is_finite()
+        || offset < 0.0
+        || offset >= period
+    {
+        return false;
+    }
+    let time = Decimal::from_float(time);
+    let period = Decimal::from_float(period);
+    let offset = Decimal::from_float(offset);
+    let scale = time.scale.max(period.scale).max(offset.scale);
+    let elapsed = time.at_scale(scale) - offset.at_scale(scale);
+    elapsed >= BigInt::from(0u8) && elapsed % period.at_scale(scale) == BigInt::from(0u8)
+}
