@@ -57,6 +57,65 @@ fn fixed_step_solvers_match_the_design_table() {
 }
 
 #[test]
+fn rk4_tenth_step_matches_original_design_oracle_without_adaptive_solver() {
+    // Issue #99: x'=1-x, x(0)=0, h=1/10, ten steps. The exact
+    // stability polynomial yields q=72387/80000 for 1-x, independently
+    // of the implementation's Butcher table: x(1)=1-q^10.
+    let mut m = lag(SolverKind::Ode4);
+    m.config.stop_time = 1.0;
+    m.config.output_step = 1.0;
+    m.config.fixed_step = Some(0.1);
+    let q = 72387.0_f64 / 80000.0;
+    let expected = 1.0 - q.powi(10);
+    let r = simulate_model(&m).unwrap();
+    assert_eq!(r.time, vec![0.0, 1.0]);
+    assert_close(&r.channels[0].values, &[0.0, expected], 1e-12);
+
+    // A single output interval still takes exactly ten fixed steps; the
+    // adaptive solver must not be invoked. Probe the actual emitted Python.
+    let ir = sim_ir::compile(&m).unwrap().ir;
+    let code = sim_codegen_py::generate(&ir, &Default::default()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join(&code.file_name);
+    std::fs::write(&script, &code.source).unwrap();
+    let env = sim_runner::discover_python(&Default::default()).unwrap();
+    let output = std::process::Command::new(&env.program)
+        .args(&env.prefix_args)
+        .arg("-c")
+        .arg(
+            r#"
+import runpy, sys
+from fractions import Fraction
+m = runpy.run_path(sys.argv[1])
+g = m['simulate'].__globals__
+def forbidden(*args, **kwargs):
+    raise AssertionError('fixed-step simulation called adaptive solve_ivp')
+g['solve_ivp'] = forbidden
+steps = []
+fixed = g['fixed_step']
+def observed(fun, t, h, x, method):
+    steps.append((t, h, method))
+    return fixed(fun, t, h, x, method)
+g['fixed_step'] = observed
+times, values = m['simulate']()
+assert list(times) == [0.0, 1.0], times
+assert len(steps) == 10, steps
+assert all(abs(t-i/10) < 1e-15 and abs(h-0.1) < 1e-15 and method == 'ode4'
+           for i,(t,h,method) in enumerate(steps)), steps
+assert abs(values[-1,0] - float(1-Fraction(72387,80000)**10)) < 1e-12, values
+"#,
+        )
+        .arg(script)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn discrete_solver_matches_the_variable_step_values() {
     let auto = simulate_model(&load_fixture("accumulator")).unwrap();
     let mut m = load_fixture("accumulator");

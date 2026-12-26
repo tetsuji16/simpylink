@@ -2023,3 +2023,43 @@ fn legacy_inline_system_part_cycle_is_rejected() {
     assert!(message.contains("block SID 3"), "{message}");
     assert!(message.contains("simulink/blockdiagram.xml -> simulink/systems/system_a.xml -> simulink/systems/system_a.xml"), "{message}");
 }
+
+#[test]
+fn sqrt_retains_explicit_numeric_options_in_new_and_preserved_exports() {
+    let root = br#"<System>
+<Block BlockType="Sqrt" Name="Sqrt" SID="1">
+<P Name="Position">[10,20,40,50]</P>
+<P Name="Operator">rSqrt</P>
+<P Name="OutputSignalType">complex</P>
+<P Name="SampleTime">0.25</P>
+<P Name="RSqrtAlgorithmType">Newton-Raphson</P>
+<P Name="Iterations">7</P>
+<P Name="OutDataTypeStr">single</P>
+</Block>
+</System>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+    ]);
+    let imp = read_slx_bytes(&z, "sqrt_options").unwrap();
+    let parameters = &imp.model.root.blocks[0].params;
+    for (key, value) in [
+        ("Operator", "rSqrt"),
+        ("OutputSignalType", "complex"),
+        ("SampleTime", "0.25"),
+        ("RSqrtAlgorithmType", "Newton-Raphson"),
+        ("Iterations", "7"),
+        ("OutDataTypeStr", "single"),
+    ] {
+        assert_eq!(
+            parameters.get(key).map(String::as_str),
+            Some(value),
+            "{key}"
+        );
+    }
+    for preserved in [Some(&imp.preserved), None] {
+        let bytes = write_slx_bytes(&imp.model, preserved).unwrap();
+        let reread = read_slx_bytes(&bytes, "sqrt_options").unwrap();
+        assert_eq!(&reread.model.root.blocks[0].params, parameters);
+    }
+}
