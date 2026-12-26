@@ -199,7 +199,11 @@ impl DecimationCache {
                 .iter()
                 .map(|s| {
                     if let Some(map) = axis {
-                        decimate_mapped(visible_mapped(&s.points, x0, x1, map), width_px.max(1), map)
+                        decimate_mapped(
+                            visible_mapped(&s.points, x0, x1, map),
+                            width_px.max(1),
+                            map,
+                        )
                     } else {
                         decimate_min_max(visible_points(&s.points, x0, x1), width_px.max(1))
                     }
@@ -1039,7 +1043,9 @@ fn axes(
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, AXES_FG);
     v.window_fill = Color32::from_rgb(0x1E, 0x1E, 0x1E);
     v.window_stroke = Stroke::new(1.0, Color32::from_rgb(0x70, 0x70, 0x70));
-    let geometry_changed = view.geometry.is_none_or(|(generation, _)| generation != data_generation);
+    let geometry_changed = view
+        .geometry
+        .is_none_or(|(generation, _)| generation != data_generation);
     if geometry_changed {
         let geometry = ScopeGeometry::from_series(series).unwrap_or_else(ScopeGeometry::empty);
         view.geometry = Some((data_generation, geometry));
@@ -1106,7 +1112,12 @@ fn axes(
                 let x = resp.transform.value_from_position(p).x;
                 if x.is_finite() {
                     let mapped = |t| geometry.x.display(t);
-                    view.cursors.place_mapped(time, x, view.cursors.pick_mapped(time, x, mapped), mapped);
+                    view.cursors.place_mapped(
+                        time,
+                        x,
+                        view.cursors.pick_mapped(time, x, mapped),
+                        mapped,
+                    );
                     r.request_focus();
                 }
             }
@@ -1127,7 +1138,8 @@ fn axes(
         {
             if let (Some(cursor), Some(p)) = (view.cursors.dragging, latest) {
                 let x = resp.transform.value_from_position(p).x;
-                view.cursors.place_mapped(time, x, cursor, |t| geometry.x.display(t));
+                view.cursors
+                    .place_mapped(time, x, cursor, |t| geometry.x.display(t));
             }
         }
         if r.drag_stopped_by(egui::PointerButton::Primary)
@@ -1340,8 +1352,10 @@ mod tests {
             ([0.0, 0.5, 1.0], [-f64::MAX, 0.0, f64::MAX]),
             ([-f64::MAX, 0.0, f64::MAX], [0.0, 1.0, 2.0]),
             ([-1e308, 0.0, 1e308], [-f64::MAX, 0.0, f64::MAX]),
-            ([adjacent, adjacent.next_up(), adjacent.next_up().next_up()],
-             [adjacent, adjacent.next_up(), adjacent.next_up().next_up()]),
+            (
+                [adjacent, adjacent.next_up(), adjacent.next_up().next_up()],
+                [adjacent, adjacent.next_up(), adjacent.next_up().next_up()],
+            ),
             ([0.0, tiny, 2.0 * tiny], [-tiny, 0.0, tiny]),
         ] {
             let raw = SimResults {
@@ -1363,7 +1377,16 @@ mod tests {
             let mut frame = Rect::NOTHING;
             for n in 0..3 {
                 let mut output = ctx.run_ui(frame_input(vec![]), |ui| {
-                    frame = axes(ui, BlockId(1), &series, &mut view, n == 0, 1, time, &channels);
+                    frame = axes(
+                        ui,
+                        BlockId(1),
+                        &series,
+                        &mut view,
+                        n == 0,
+                        1,
+                        time,
+                        &channels,
+                    );
                 });
                 verts.clear();
                 for shape in &output.shapes {
@@ -1371,10 +1394,22 @@ mod tests {
                 }
                 output.textures_delta.clear();
             }
-            assert_eq!(verts.len(), 3, "actual plotted waveform {time:?} {values:?}: {verts:?}");
+            assert_eq!(
+                verts.len(),
+                3,
+                "actual plotted waveform {time:?} {values:?}: {verts:?}"
+            );
             assert!(frame.width().is_finite() && frame.height().is_finite());
-            assert!(verts.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{verts:?}");
-            assert!(verts.windows(2).all(|w| w[0].x + 1.0 < w[1].x && w[0].y > w[1].y + 1.0), "{verts:?}");
+            assert!(
+                verts.iter().all(|p| p.x.is_finite() && p.y.is_finite()),
+                "{verts:?}"
+            );
+            assert!(
+                verts
+                    .windows(2)
+                    .all(|w| w[0].x + 1.0 < w[1].x && w[0].y > w[1].y + 1.0),
+                "{verts:?}"
+            );
             let g = view.geometry.unwrap().1;
             for (map, axis_values) in [(g.x, time), (g.y, values.as_slice())] {
                 if !map.normalized {
@@ -1414,14 +1449,24 @@ mod tests {
             assert!([a, b, c, d].iter().all(|n| n.is_finite()));
             assert!(a < b && c < d && a <= lo && hi <= b && c <= lo && hi <= d);
             for (a, b, map) in [(x0, x1, geometry.x), (y0, y1, geometry.y)] {
-                let marks = axis_grid(egui_plot::GridInput {
-                    bounds: (a, b), base_step_size: 1.0,
-                }, 8.0, map);
+                let marks = axis_grid(
+                    egui_plot::GridInput {
+                        bounds: (a, b),
+                        base_step_size: 1.0,
+                    },
+                    8.0,
+                    map,
+                );
                 assert!(!marks.is_empty() && marks.len() <= 1000, "{lo}..{hi}");
                 assert!(marks.windows(2).all(|w| w[0].value < w[1].value));
-                assert!(marks.iter().all(|m| m.value.is_finite() && (a..=b).contains(&m.value)
-                    && m.step_size.is_finite() && m.step_size > 0.0
-                    && map.tick_label(m.value).parse::<f64>().is_ok_and(f64::is_finite)));
+                assert!(marks.iter().all(|m| m.value.is_finite()
+                    && (a..=b).contains(&m.value)
+                    && m.step_size.is_finite()
+                    && m.step_size > 0.0
+                    && map
+                        .tick_label(m.value)
+                        .parse::<f64>()
+                        .is_ok_and(f64::is_finite)));
             }
         }
         let ordinary = vec![ScopeSeries {
@@ -1434,7 +1479,16 @@ mod tests {
         let points: Vec<_> = (0..=100)
             .map(|i| {
                 let x = ((i as f64) / 100.0 * 2.0 - 1.0) * f64::MAX;
-                [x, if i == 42 { -1234.0 } else if i == 81 { 9876.0 } else { i as f64 % 5.0 }]
+                [
+                    x,
+                    if i == 42 {
+                        -1234.0
+                    } else if i == 81 {
+                        9876.0
+                    } else {
+                        i as f64 % 5.0
+                    },
+                ]
             })
             .collect();
         let drawn = decimate_min_max(&points, 10);
@@ -1467,8 +1521,18 @@ mod tests {
             vec![same_pixel[0], same_pixel[2]],
         );
         let mut cache = DecimationCache::default();
-        let series = vec![ScopeSeries { label: "collapsed".into(), points: collapsed.clone() }];
-        let lines = cache.lines_in_space(1, &series, center.next_down(), center.next_up(), 1, Some(map));
+        let series = vec![ScopeSeries {
+            label: "collapsed".into(),
+            points: collapsed.clone(),
+        }];
+        let lines = cache.lines_in_space(
+            1,
+            &series,
+            center.next_down(),
+            center.next_up(),
+            1,
+            Some(map),
+        );
         assert!(lines[0].contains(&collapsed[2]) && lines[0].contains(&collapsed[3]));
     }
 
@@ -1506,24 +1570,44 @@ mod tests {
         draw(&mut view, true, vec![]);
         let (frame, _) = draw(&mut view, false, vec![]);
         let center = frame.center();
-        draw(&mut view, false, vec![egui::Event::PointerMoved(center), pointer(center, true)]);
+        draw(
+            &mut view,
+            false,
+            vec![egui::Event::PointerMoved(center), pointer(center, true)],
+        );
         draw(&mut view, false, vec![pointer(center, false)]);
         let active = view.cursors.active;
         assert_eq!(view.cursors.samples[active], 1);
-        assert_eq!(point(time, &channels[0].values, 1).unwrap().value, Some(42.0));
-        draw(&mut view, false, vec![egui::Event::Key {
-            key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }]);
+        assert_eq!(
+            point(time, &channels[0].values, 1).unwrap().value,
+            Some(42.0)
+        );
+        draw(
+            &mut view,
+            false,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
         assert_eq!(view.cursors.samples[active], 2);
         view.cursors.enabled = false;
         view.mode = ScopeMode::ZoomIn;
         let initial = view.geometry.unwrap().1.bounds;
         let (frame, _) = draw(&mut view, false, vec![]);
         let center = frame.center();
-        draw(&mut view, false, vec![egui::Event::PointerMoved(center), pointer(center, true)]);
+        draw(
+            &mut view,
+            false,
+            vec![egui::Event::PointerMoved(center), pointer(center, true)],
+        );
         draw(&mut view, false, vec![pointer(center, false)]);
-        let zoom = view.pending.expect("actual click zoom must queue display bounds");
+        let zoom = view
+            .pending
+            .expect("actual click zoom must queue display bounds");
         assert!(zoom.iter().all(|n| n.is_finite()));
         assert!((zoom[1] - zoom[0]) < (initial[1] - initial[0]));
         draw(&mut view, false, vec![]);
@@ -1531,7 +1615,11 @@ mod tests {
         let (frame, _) = draw(&mut view, false, vec![]);
         let from = frame.center();
         let to = from + Vec2::new(30.0, 0.0);
-        draw(&mut view, false, vec![egui::Event::PointerMoved(from), pointer(from, true)]);
+        draw(
+            &mut view,
+            false,
+            vec![egui::Event::PointerMoved(from), pointer(from, true)],
+        );
         draw(&mut view, false, vec![egui::Event::PointerMoved(to)]);
         draw(&mut view, false, vec![pointer(to, false)]);
         draw(&mut view, true, vec![]);
