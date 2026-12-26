@@ -622,44 +622,89 @@ const TO_INT_HELPER: &str = r#"def _to_int(v, bits, signed, mode, saturate):
         return float(min(max(r, lo), hi))
     return float((r - lo) % (2 ** bits) + lo)"#;
 
-/// 1-D table lookup of Lookup_n-D (#173), emitted only when used.
+/// Shared cached exact affine coefficients for finite scalar sample segments.
+const AFFINE_HELPER: &str = r#"from fractions import Fraction
+from functools import lru_cache
+
+
+@lru_cache(maxsize=4096)
+def _affine_coefficients(x0, x1, y0, y1):
+    """Cache exact affine coefficients of a binary64 sample segment."""
+    start = Fraction(x0)
+    first = Fraction(y0)
+    slope = (Fraction(y1) - first) / (Fraction(x1) - start)
+    intercept = first - slope * start
+    denominator = math.lcm(slope.denominator, intercept.denominator)
+    a = slope.numerator * (denominator // slope.denominator)
+    b = intercept.numerator * (denominator // intercept.denominator)
+    return a, b, denominator
+
+
+def _affine_value(u, x0, x1, y0, y1):
+    """Evaluate (a*u+b)/c exactly, then round the integer ratio once."""
+    a, b, c = _affine_coefficients(x0, x1, y0, y1)
+    n, d = u.as_integer_ratio()
+    numerator = a * n + b * d
+    try:
+        # Fraction.__float__ uses this same long-integer true division.
+        # No float intermediate or per-query rational reduction is needed.
+        return numerator / (c * d)
+    except OverflowError:
+        return -math.inf if numerator < 0 else math.inf"#;
+
+/// 1-D table lookup of Lookup_n-D (#173, #340), emitted only when used.
 const LOOKUP1D_HELPER: &str = r#"import bisect
+
+
+@lru_cache(maxsize=4096)
+def _lookup1d_upper_threshold(x0, x1):
+    """Least binary64 value at or above the exact midpoint."""
+    exact = (Fraction(x0) + Fraction(x1)) / 2
+    rounded = float(exact)
+    return math.nextafter(rounded, math.inf) if Fraction(rounded) < exact else rounded
+
+
+def _lookup1d_linear(u, x0, x1, y0, y1):
+    if not math.isfinite(u):
+        # Retain the existing non-finite input policy; the exact affine
+        # contract below is for finite scalar binary64 values.
+        return y0 + (u - x0) * (y1 - y0) / (x1 - x0)
+    if u == x0:
+        return y0
+    if u == x1:
+        return y1
+    if y0 == y1:
+        # An exact rational zero away from a knot rounds to +0.0.
+        # Do not change the stored sign at an exact table knot.
+        return 0.0 if y0 == 0.0 else y0
+    # A genuinely out-of-range result retains its signed infinity.
+    return _affine_value(u, x0, x1, y0, y1)
 
 
 def _lookup1d(u, bp, table, interp, extrap):
     """1-D table lookup with Simulink's interpolation and extrapolation rules."""
-    if u != u:
+    u = float(u)
+    if math.isnan(u):
         return math.nan
     n = len(bp)
     if u < bp[0] or u > bp[-1]:
         if extrap == "linear" and interp == "linear":
             i = 0 if u < bp[0] else n - 2
-            return table[i] + (u - bp[i]) * (table[i + 1] - table[i]) / (bp[i + 1] - bp[i])
+            return _lookup1d_linear(u, bp[i], bp[i + 1], table[i], table[i + 1])
         return table[0] if u < bp[0] else table[-1]
     if u == bp[-1]:
         return table[-1]
     i = bisect.bisect_right(bp, u) - 1
-    if interp == "flat":
+    if u == bp[i] or interp == "flat":
         return table[i]
     if interp == "nearest":
-        return table[i + 1] if u >= (bp[i] + bp[i + 1]) / 2 else table[i]
+        return table[i + 1] if u >= _lookup1d_upper_threshold(bp[i], bp[i + 1]) else table[i]
     if interp == "above":
-        return table[i] if u == bp[i] else table[i + 1]
-    return table[i] + (u - bp[i]) * (table[i + 1] - table[i]) / (bp[i + 1] - bp[i])"#;
+        return table[i + 1]
+    return _lookup1d_linear(u, bp[i], bp[i + 1], table[i], table[i + 1])"#;
 
 /// Continuous finite scalar From Workspace table, emitted only when used.
 const FROM_WORKSPACE_HELPER: &str = r#"from bisect import bisect_right
-from fractions import Fraction
-from functools import lru_cache
-
-
-@lru_cache(maxsize=4096)
-def _from_workspace_affine(t0, t1, y0, y1):
-    """Cache exact affine coefficients of a binary64 sample segment."""
-    start = Fraction(t0)
-    first = Fraction(y0)
-    slope = (Fraction(y1) - first) / (Fraction(t1) - start)
-    return slope, first - slope * start
 
 
 def _from_workspace(t, times, values, hold_final, block):
@@ -675,11 +720,7 @@ def _from_workspace(t, times, values, hold_final, block):
     # Independent rounded weights lose near-endpoint and subnormal values.
     # Compute the affine expression on exact binary64 rationals and round
     # once. Cache only scalar segment coefficients, with a bounded size.
-    slope, intercept = _from_workspace_affine(times[i], times[i + 1], values[i], values[i + 1])
-    try:
-        out = float(slope * Fraction(t) + intercept)
-    except OverflowError:
-        raise SimulationError(f"From Workspace {block}: result outside finite double range") from None
+    out = _affine_value(t, times[i], times[i + 1], values[i], values[i + 1])
     if not math.isfinite(out):
         raise SimulationError(f"From Workspace {block}: result outside finite double range")
     return out"#;
@@ -1410,6 +1451,18 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
         )
     }) {
         for line in TO_INT_HELPER.lines() {
+            w.line(line);
+        }
+        w.blank();
+        w.blank();
+    }
+    if ir.blocks.iter().any(|b| {
+        matches!(
+            b.kind,
+            IrBlockKind::Lookup1D { .. } | IrBlockKind::FromWorkspace { .. }
+        )
+    }) {
+        for line in AFFINE_HELPER.lines() {
             w.line(line);
         }
         w.blank();
