@@ -181,7 +181,10 @@ fn simultaneous_sessions_of_same_model_own_independent_results_and_cleanup() {
     assert_eq!(first.poll(), SimUpdate::None);
     assert!(!canceled_dir.exists());
     assert!(second.is_running());
-    assert_eq!(std::fs::read(&independent_script).unwrap(), independent_source);
+    assert_eq!(
+        std::fs::read(&independent_script).unwrap(),
+        independent_source
+    );
     assert_eq!(terminal(&mut second), 250.0);
     drop(second);
     assert!(!second_dir.exists());
