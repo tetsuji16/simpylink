@@ -213,6 +213,8 @@ impl AppState {
         self.revision += 1;
         if self.doc.model.system(&self.doc.path).is_none() {
             self.doc.path = SystemPath::root();
+            self.quick_insert = None;
+            self.canvas.reset_interaction();
         }
         let sys = self
             .doc
@@ -337,6 +339,9 @@ impl AppState {
 
     /// Dialog button pressed.
     pub fn param_dialog_press(&mut self, b: DialogButton) {
+        if self.modal_open() {
+            return;
+        }
         let Some(d) = self.param_dialog.as_mut() else {
             return;
         };
@@ -362,6 +367,9 @@ impl AppState {
 
     /// Reads `path` and adds its assignments to the open Model Variables dialog (#158).
     pub fn import_m_into_variables_dialog(&mut self, path: &Path) -> Result<(), String> {
+        if self.modal_open() {
+            return Ok(());
+        }
         let Some(d) = self.variables_dialog.as_mut() else {
             return Ok(());
         };
@@ -378,6 +386,9 @@ impl AppState {
 
     /// Model Variables dialog button pressed.
     pub fn variables_dialog_press(&mut self, b: DialogButton) {
+        if self.modal_open() {
+            return;
+        }
         let Some(d) = self.variables_dialog.as_mut() else {
             return;
         };
@@ -396,6 +407,9 @@ impl AppState {
 
     /// Settings dialog button pressed.
     pub fn settings_dialog_press(&mut self, b: DialogButton) {
+        if self.modal_open() {
+            return;
+        }
         let Some(d) = self.settings_dialog.as_mut() else {
             return;
         };
@@ -511,6 +525,7 @@ impl AppState {
         let child = self.doc.path.child(sid);
         if self.doc.model.system(&child).is_some() {
             self.doc.path = child;
+            self.quick_insert = None;
             self.canvas.clear_selection();
             self.canvas.reset_interaction();
             let sys = self.current_system().clone();
@@ -521,6 +536,7 @@ impl AppState {
     /// Go to the parent system.
     pub fn go_to_parent(&mut self) {
         if let Some(last) = self.doc.path.0.pop() {
+            self.quick_insert = None;
             self.canvas.selection.select_only_block(last);
             self.canvas.reset_interaction();
         }
@@ -558,7 +574,15 @@ impl AppState {
         self.run_started_revision = None;
         self.diagnostics.clear();
         self.open_scopes.clear();
+        // These dialogs hold drafts and the popup holds coordinates belonging
+        // to the previous document. Never apply them to the replacement model.
         self.param_dialog = None;
+        self.settings_dialog = None;
+        self.variables_dialog = None;
+        self.quick_insert = None;
+        self.import_report = None;
+        self.scope_reset = false;
+        self.fit_pending = false;
         self.code_view = None;
         self.revision += 1;
     }
