@@ -131,6 +131,8 @@ pub struct AppState {
     pub code_view: Option<CodeViewState>,
     /// Incremented on every model change.
     pub revision: u64,
+    /// Identity of the current document, changed only on successful New/Open.
+    pub document_generation: u64,
     /// `revision` when the current or most recent run was started.
     run_started_revision: Option<u64>,
     /// Library Browser search text.
@@ -192,6 +194,7 @@ impl AppState {
             scope_reset: false,
             code_view: None,
             revision: 0,
+            document_generation: 0,
             run_started_revision: None,
             library_filter: String::new(),
             python_error: None,
@@ -584,6 +587,7 @@ impl AppState {
         self.scope_reset = false;
         self.fit_pending = false;
         self.code_view = None;
+        self.document_generation = self.document_generation.wrapping_add(1);
         self.revision += 1;
     }
 
@@ -747,6 +751,59 @@ impl AppState {
     /// True while a modal dialog is open; the canvas must ignore keyboard and pointer input.
     pub fn modal_open(&self) -> bool {
         self.confirm.is_some()
+    }
+
+    /// Commits a pending toolbar editor value before any document-consuming
+    /// action in the same frame. None refuses document-consuming actions (modal
+    /// or invalid draft). A requested Stop still cancels an active run when an
+    /// invalid draft is refused; no model change or revision bump occurs.
+    pub(crate) fn prepare_strip_actions(
+        &mut self,
+        mut actions: Vec<crate::toolstrip::StripAction>,
+    ) -> Option<Vec<crate::toolstrip::StripAction>> {
+        use crate::toolstrip::StripAction;
+        if self.modal_open() {
+            return None;
+        }
+        let mut stop = None;
+        actions.retain(|action| {
+            if let StripAction::SetStopTime(text) = action {
+                stop = Some(text.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(text) = stop {
+            let stop_requested = actions.contains(&StripAction::Stop);
+            let Ok(value) = text.trim().parse::<f64>() else {
+                self.status = format!("Invalid stop time '{text}'");
+                if stop_requested && self.sim.is_running() {
+                    self.stop_run();
+                }
+                return None;
+            };
+            if !value.is_finite() || value <= self.doc.model.config.start_time {
+                self.status = format!(
+                    "Invalid stop time '{text}': must be finite and greater than start time"
+                );
+                if stop_requested && self.sim.is_running() {
+                    self.stop_run();
+                }
+                return None;
+            }
+            if value != self.doc.model.config.stop_time {
+                let mut config = self.doc.model.config.clone();
+                config.stop_time = value;
+                if !self.execute(Command::SetConfig { config }) {
+                    if stop_requested && self.sim.is_running() {
+                        self.stop_run();
+                    }
+                    return None;
+                }
+            }
+        }
+        Some(actions)
     }
 
     /// Requests an action that may discard changes.

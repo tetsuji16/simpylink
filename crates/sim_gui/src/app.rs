@@ -10,8 +10,6 @@ use crate::state::{AppState, PendingAction, SaveResult};
 use crate::theme;
 use crate::toolstrip::{StripAction, StripInfo, Toolstrip};
 use crate::ui_icons::{paint_ui_icon, UiIcon};
-use egui::{Key, Modifiers as EM};
-use sim_core::edit::Command;
 use sim_core::geom::Point;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -113,48 +111,6 @@ impl SimpylinkApp {
         }
     }
 
-    fn shortcuts(&mut self, ctx: &egui::Context) {
-        let cmd = EM::COMMAND;
-        let cs = EM::COMMAND | EM::SHIFT;
-        let (n, o, s, t, f5, stop, d, e, l) = ctx.input_mut(|i| {
-            (
-                i.consume_key(cmd, Key::N),
-                i.consume_key(cmd, Key::O),
-                i.consume_key(cmd, Key::S),
-                i.consume_key(cmd, Key::T),
-                i.consume_key(EM::NONE, Key::F5),
-                i.consume_key(cs, Key::T),
-                i.consume_key(cmd, Key::D),
-                i.consume_key(cmd, Key::E),
-                i.consume_key(cs, Key::L),
-            )
-        });
-        if n {
-            self.state.request(PendingAction::New);
-        }
-        if o {
-            self.open_dialog();
-        }
-        if s {
-            self.save();
-        }
-        if stop {
-            self.state.stop_run();
-        } else if t || f5 {
-            self.state.start_run();
-        }
-        if d {
-            self.state.update_diagram();
-        }
-        if e {
-            self.state.settings_dialog =
-                Some(SettingsDialogState::open(&self.state.doc.model.config));
-        }
-        if l {
-            self.state.show_library = !self.state.show_library;
-        }
-    }
-
     fn strip_info(&self) -> StripInfo {
         let sel = &self.state.canvas.selection;
         StripInfo {
@@ -163,6 +119,7 @@ impl SimpylinkApp {
             can_redo: self.state.doc.history.can_redo(),
             stop_time: self.state.doc.model.config.stop_time,
             revision: self.state.revision,
+            document_generation: self.state.document_generation,
             show_library: self.state.show_library,
             show_diagnostics: self.state.show_bottom,
             has_results: self.state.results.is_some(),
@@ -190,26 +147,8 @@ impl SimpylinkApp {
             StripAction::ModelVariables => self.state.open_variables_dialog(),
             StripAction::Run => self.state.start_run(),
             StripAction::Stop => self.state.stop_run(),
-            StripAction::SetStopTime(text) => {
-                let parsed = match text.to_ascii_lowercase().as_str() {
-                    "inf" => Ok(f64::INFINITY),
-                    t => t.parse::<f64>(),
-                };
-                match parsed {
-                    Ok(v) if !v.is_nan() => {
-                        let mut cfg = self.state.doc.model.config.clone();
-                        cfg.stop_time = v;
-                        if cfg != self.state.doc.model.config {
-                            self.state.execute(Command::SetConfig { config: cfg });
-                        }
-                    }
-                    _ => {
-                        self.state.status = format!("Invalid stop time '{text}'");
-                        // Force the field to show the current value again.
-                        self.state.revision = self.state.revision.wrapping_add(1);
-                    }
-                }
-            }
+            // Consumed by AppState::prepare_strip_actions before dispatch.
+            StripAction::SetStopTime(_) => {}
             StripAction::DataInspector => self.state.open_all_scopes(),
             StripAction::UpdateModel => {
                 self.state.update_diagram();
@@ -597,20 +536,23 @@ impl eframe::App for SimpylinkApp {
                 self.state.status = e;
             }
         }
-        // Close request with unsaved changes.
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.state.quit_confirmed
-            && self.state.doc.history.is_dirty()
-        {
+        // Collect shortcuts and native close requests without acting on an
+        // old model revision. The toolbar editor commits before dispatch.
+        let modal = self.state.modal_open();
+        let mut shortcuts = if modal {
+            Vec::new()
+        } else {
+            crate::toolstrip::shortcut_actions(&ctx)
+        };
+        if ctx.input(|i| i.viewport().close_requested()) && !self.state.quit_confirmed {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.state.confirm = Some(PendingAction::Quit);
+            if !modal {
+                shortcuts.insert(0, StripAction::Quit);
+            }
         }
         if self.state.quit_confirmed {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-        // While a modal dialog is open, shortcuts and canvas input are ignored (#213).
-        if !self.state.modal_open() {
-            self.shortcuts(&ctx);
+            return;
         }
         self.state.poll_sim();
         if self.state.sim.is_running() {
@@ -629,10 +571,26 @@ impl eframe::App for SimpylinkApp {
         let strip_actions = egui::Panel::top("toolstrip")
             .frame(egui::Frame::NONE)
             .resizable(false)
-            .show(ui, |ui| self.toolstrip.show(ui, &info))
+            .show(ui, |ui| {
+                if modal {
+                    ui.disable();
+                }
+                self.toolstrip.show_with_shortcuts(ui, &info, shortcuts)
+            })
             .inner;
-        for a in strip_actions {
-            self.perform_strip(a, &ctx);
+        if let Some(actions) = self.state.prepare_strip_actions(strip_actions) {
+            for a in actions {
+                // New/Open/Quit can replace the document or open a confirmation.
+                // Remaining input in this frame belongs to the original model.
+                let boundary =
+                    matches!(&a, StripAction::New | StripAction::Open | StripAction::Quit);
+                self.perform_strip(a, &ctx);
+                if boundary || self.state.modal_open() {
+                    break;
+                }
+            }
+        } else {
+            self.toolstrip.discard_stop_draft();
         }
         egui::Panel::top("explorer")
             .frame(egui::Frame::NONE)
