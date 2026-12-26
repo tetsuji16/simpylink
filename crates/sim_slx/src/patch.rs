@@ -2,7 +2,7 @@
 use crate::map::PreservedData;
 use crate::opc::OpcPackage;
 use crate::xml::{parse_xml, write_xml, XmlElement, XmlNode};
-use sim_core::ids::BlockId;
+use sim_core::ids::{BlockId, LineId};
 use sim_core::model::{Block, Line, Model, System};
 use std::collections::BTreeMap;
 
@@ -289,11 +289,161 @@ fn build_system(
     root
 }
 
+/// A label-only edit leaves the original geometry and branch metadata intact.
+fn same_route(old: &Line, new: &Line) -> bool {
+    old.src == new.src
+        && old.dst == new.dst
+        && old.points == new.points
+        && old.branches == new.branches
+}
+
+/// If a block changed, only retain raw offsets for routes whose original
+/// endpoints are all still owned by unchanged blocks. Inspect raw branch
+/// endpoint properties as well as the represented model destinations: a
+/// discarded control/physical endpoint can otherwise retain a deleted SID.
+fn raw_anchors_stable(element: &XmlElement, anchors: &BTreeMap<String, bool>) -> bool {
+    element.children_named("P").all(|p| {
+        if !matches!(p.attr("Name").as_deref(), Some("Src" | "Dst")) {
+            return true;
+        }
+        p.text()
+            .trim()
+            .split_once('#')
+            .is_some_and(|(sid, _)| anchors.get(sid) == Some(&true))
+    }) && element
+        .children_named("Branch")
+        .all(|branch| raw_anchors_stable(branch, anchors))
+}
+
+fn patch_lines(
+    xml: &mut XmlElement,
+    before: &System,
+    after: &System,
+    sid_map: &BTreeMap<BlockId, String>,
+    line_ordinals: &BTreeMap<LineId, usize>,
+) -> Result<(), crate::error::SlxError> {
+    if before.lines == after.lines {
+        return Ok(());
+    }
+    let new: BTreeMap<_, _> = after.lines.iter().map(|line| (line.id, line)).collect();
+    let old: BTreeMap<_, _> = before.lines.iter().map(|line| (line.id, line)).collect();
+    // The ordinal is local to this system and includes unrepresented XML lines.
+    // Never guess a match from a source port, name or model-vector index.
+    let original: BTreeMap<_, _> = before
+        .lines
+        .iter()
+        .map(|line| {
+            line_ordinals
+                .get(&line.id)
+                .map(|ordinal| (*ordinal, line))
+                .ok_or_else(|| {
+                    crate::error::SlxError::Unsupported(format!(
+                        "original XML line identity {} is missing",
+                        line.id.0
+                    ))
+                })
+        })
+        .collect::<Result<_, _>>()?;
+    let xml_line_count = xml.children_named("Line").count();
+    if original.len() != before.lines.len()
+        || old.len() != before.lines.len()
+        || new.len() != after.lines.len()
+        || original.keys().any(|ordinal| *ordinal >= xml_line_count)
+    {
+        return Err(crate::error::SlxError::Unsupported(
+            "original XML line identity is inconsistent".into(),
+        ));
+    }
+    // Determine original block ownership/shape once. A name-only block edit
+    // does not affect ports; type, parameters and child systems may affect counts.
+    let new_blocks = block_map(after);
+    let mut anchors = BTreeMap::new();
+    // A newly allocated SID may have been referenced by a previously
+    // unrepresented raw endpoint. Validate raw anchors for additions too.
+    let mut geometry_changed = before.blocks.len() != after.blocks.len();
+    for block in &before.blocks {
+        let stable = new_blocks.get(&block.sid.0).is_some_and(|next| {
+            block.position == next.position
+                && block.orientation == next.orientation
+                && block.block_type == next.block_type
+                && block.params == next.params
+                && block.system == next.system
+        });
+        geometry_changed |= !stable;
+        let sid = sid_map
+            .get(&block.sid)
+            .cloned()
+            .unwrap_or_else(|| block.sid.0.to_string());
+        // Duplicate original SID text is not a safe proof of anchor ownership.
+        anchors
+            .entry(sid)
+            .and_modify(|entry| *entry = false)
+            .or_insert(stable);
+    }
+    let names_only = !geometry_changed
+        && old.len() == new.len()
+        && before
+            .lines
+            .iter()
+            .all(|line| new.get(&line.id).is_some_and(|next| same_route(line, next)));
+    // Structural edits retain the prior policy of dropping unrepresented routes.
+    // A label-only edit need not discard them.
+    let mut ordinal = 0;
+    let mut output = Vec::with_capacity(xml.children.len());
+    for node in std::mem::take(&mut xml.children) {
+        let XmlNode::Element(mut element) = node else {
+            output.push(node);
+            continue;
+        };
+        if element.name != "Line" {
+            output.push(XmlNode::Element(element));
+            continue;
+        }
+        let previous = original.get(&ordinal);
+        ordinal += 1;
+        let Some(previous) = previous else {
+            if names_only {
+                output.push(XmlNode::Element(element));
+            }
+            continue;
+        };
+        let Some(next) = new.get(&previous.id) else {
+            continue;
+        };
+        if same_route(previous, next)
+            && (!geometry_changed || raw_anchors_stable(&element, &anchors))
+        {
+            if previous.name != next.name {
+                set_p(&mut element, "Name", &next.name);
+            }
+            output.push(XmlNode::Element(element));
+        } else {
+            output.extend(
+                line_elements(next, sid_map, after)
+                    .into_iter()
+                    .map(XmlNode::Element),
+            );
+        }
+    }
+    for line in &after.lines {
+        if !old.contains_key(&line.id) {
+            output.extend(
+                line_elements(line, sid_map, after)
+                    .into_iter()
+                    .map(XmlNode::Element),
+            );
+        }
+    }
+    xml.children = output;
+    Ok(())
+}
+
 fn patch_system(
     xml: &mut XmlElement,
     before: &System,
     after: &System,
     sid_map: &BTreeMap<sim_core::ids::BlockId, String>,
+    line_ordinals: &BTreeMap<LineId, usize>,
     split: bool,
 ) -> Result<(), crate::error::SlxError> {
     let old = block_map(before);
@@ -366,7 +516,14 @@ fn patch_system(
                 XmlNode::Element(e) if e.name == "System" && e.attr("Ref").is_none() => Some(e),
                 _ => None,
             }) {
-                patch_system(child_xml, old_child, new_child, sid_map, split)?;
+                patch_system(
+                    child_xml,
+                    old_child,
+                    new_child,
+                    sid_map,
+                    line_ordinals,
+                    split,
+                )?;
             }
         }
     }
@@ -386,16 +543,7 @@ fn patch_system(
             .is_none_or(|id| new.contains_key(&id)),
         _ => true,
     });
-    let original_line_set = &before.lines;
-    if original_line_set != &after.lines {
-        xml.children
-            .retain(|n| !matches!(n, XmlNode::Element(e) if e.name == "Line"));
-        for line in &after.lines {
-            for e in line_elements(line, sid_map, after) {
-                xml.push(e);
-            }
-        }
-    }
+    patch_lines(xml, before, after, sid_map, line_ordinals)?;
     let insertion = xml
         .children
         .iter()
@@ -483,6 +631,7 @@ pub(crate) fn patch_package(
                     &preserved.baseline.root,
                     &model.root,
                     &preserved.sid_map,
+                    &preserved.line_ordinals,
                     preserved.split_systems,
                 )?;
             }
@@ -544,7 +693,14 @@ pub(crate) fn patch_package(
                     if let Some(original) = pkg.part(&path).map(|part| part.data.clone()) {
                         let mut doc = parse_xml(&path, &original)?;
                         if let Some(root) = doc.root_mut() {
-                            patch_system(root, old_sys, new_sys, &p.sid_map, true)?;
+                            patch_system(
+                                root,
+                                old_sys,
+                                new_sys,
+                                &p.sid_map,
+                                &p.line_ordinals,
+                                true,
+                            )?;
                         }
                         pkg.set_part(&path, write_xml(&doc));
                     } else if old_sys != new_sys {
