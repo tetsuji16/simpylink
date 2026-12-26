@@ -446,16 +446,10 @@ pub fn lower_block_in(
                     &["Inherit: Inherit via internal rule", "double"],
                 )?;
             }
-            // Explicit discrete/constant timing would require holding this
-            // stateless output between its own sample hits. The evaluator
-            // does not currently implement such a hold for Sqrt.
-            let st = l.st()?;
-            if !matches!(st, None | Some(SampleTime::Continuous)) {
-                return Err(l.unsupported(
-                    "Sqrt currently requires inherited SampleTime=-1 or continuous SampleTime=0",
-                ));
-            }
-            (IrBlockKind::Sqrt { op }, st)
+            // Explicit discrete timing uses the shared stateless output hold
+            // (#330). Constant timing is rejected by the compiler when a
+            // direct-feedthrough block would otherwise be recomputed.
+            (IrBlockKind::Sqrt { op }, l.st()?)
         }
         "MinMax" => {
             let is_max = match l.text("Function")? {

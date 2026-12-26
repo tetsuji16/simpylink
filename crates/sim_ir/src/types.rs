@@ -593,6 +593,37 @@ impl IrBlockKind {
             _ => self.num_disc_states() > 0,
         }
     }
+
+    /// True for a stateless block whose output is sampled at its own explicit
+    /// discrete hits and held between them (#330). Inherited discrete outputs
+    /// stay constant through their already-held discrete inputs; stateful and
+    /// Zero-Order Hold paths keep their own storage.
+    pub fn stateless_output_hold(&self) -> bool {
+        match self {
+            IrBlockKind::Constant { .. }
+            | IrBlockKind::ConstantVector { .. }
+            | IrBlockKind::Step { .. }
+            | IrBlockKind::Gain { .. }
+            | IrBlockKind::GainVector { .. }
+            | IrBlockKind::Sum { .. }
+            | IrBlockKind::Product { .. }
+            | IrBlockKind::Abs
+            | IrBlockKind::Signum
+            | IrBlockKind::MathFn { .. }
+            | IrBlockKind::Sqrt { .. }
+            | IrBlockKind::MinMax { .. }
+            | IrBlockKind::DeadZone { .. }
+            | IrBlockKind::Relay { .. }
+            | IrBlockKind::Relational { .. }
+            | IrBlockKind::Logic { .. }
+            | IrBlockKind::Trig { .. }
+            | IrBlockKind::Lookup1D { .. }
+            | IrBlockKind::DataTypeConversion { .. } => true,
+            IrBlockKind::Delay { n, .. } => *n == 0,
+            IrBlockKind::DiscreteTransferFcn { a, .. } => a.rows == 0,
+            _ => false,
+        }
+    }
 }
 
 /// Trigonometric function operators (#167).

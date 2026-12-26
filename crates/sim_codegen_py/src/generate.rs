@@ -1214,13 +1214,54 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
             _ => {}
         }
         if b.held_output.is_some() {
+            let width = b.width.max(1);
+            let zeros = || std::iter::repeat_n("0.0".to_string(), width);
             match &b.kind {
                 IrBlockKind::UnitDelay { .. } | IrBlockKind::DiscreteIntegrator { .. } => {
                     h0.extend(initial_entries(b, &vb))
                 }
-                IrBlockKind::Delay { .. } => h0.push(format!("{vb}_INITIAL_CONDITION")),
-                IrBlockKind::DiscreteTransferFcn { .. } => {
+                IrBlockKind::Delay { n, .. } if *n > 0 => {
+                    h0.push(format!("{vb}_INITIAL_CONDITION"))
+                }
+                IrBlockKind::DiscreteTransferFcn { a, .. } if a.rows > 0 => {
                     h0.push(format!("float({vb}_C @ {vb}_X0)"))
+                }
+                IrBlockKind::Constant { value } => {
+                    h0.extend(std::iter::repeat_n(py_float(*value)?, width))
+                }
+                IrBlockKind::ConstantVector { .. } => h0.push(format!("*{vb}_VALUE")),
+                IrBlockKind::Step {
+                    time,
+                    before,
+                    after,
+                } => {
+                    let initial = if ir.config.start_time >= *time {
+                        *after
+                    } else {
+                        *before
+                    };
+                    h0.extend(std::iter::repeat_n(py_float(initial)?, width));
+                }
+                IrBlockKind::Relay { off_output, .. } => {
+                    h0.extend(std::iter::repeat_n(py_float(*off_output)?, width))
+                }
+                IrBlockKind::Gain { .. }
+                | IrBlockKind::GainVector { .. }
+                | IrBlockKind::Sum { .. }
+                | IrBlockKind::Product { .. }
+                | IrBlockKind::Abs
+                | IrBlockKind::Signum
+                | IrBlockKind::MathFn { .. }
+                | IrBlockKind::Sqrt { .. }
+                | IrBlockKind::MinMax { .. }
+                | IrBlockKind::DeadZone { .. }
+                | IrBlockKind::Relational { .. }
+                | IrBlockKind::Logic { .. }
+                | IrBlockKind::Trig { .. }
+                | IrBlockKind::Lookup1D { .. }
+                | IrBlockKind::DataTypeConversion { .. } => h0.extend(zeros()),
+                IrBlockKind::Delay { .. } | IrBlockKind::DiscreteTransferFcn { .. } => {
+                    h0.extend(zeros())
                 }
                 _ => {
                     return Err(CodegenError::Internal(format!(
@@ -1542,8 +1583,14 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
     w.line("d_next = d.copy()");
     for b in &sorted {
         let vb = b.var_base.to_uppercase();
-        let (Some(r), Some(rate)) = (&b.disc_state, b.rate_index) else {
+        if b.disc_state.is_none() && b.held_output.is_none() {
             continue;
+        }
+        let Some(rate) = b.rate_index else {
+            return Err(CodegenError::Internal(format!(
+                "discrete storage of '{}' has no rate",
+                b.name
+            )));
         };
         w.line(&format!("if {rate} in hits:"));
         w.indent();
@@ -1552,39 +1599,43 @@ pub fn generate(ir: &SimIr, opts: &CodegenOptions) -> Result<GeneratedCode, Code
             py_comment(&b.name),
             b.sid.0
         ));
-        // Element-wise states use a slice (#162); a single state keeps `d[i]`.
-        let ix = if r.len() > 1 {
-            format!("{}:{}", r.start, r.end)
-        } else {
-            r.start.to_string()
-        };
-        match &b.kind {
-            IrBlockKind::UnitDelay { .. } => w.line(&format!("d_next[{ix}] = {}", c.uy(b, 0))),
-            IrBlockKind::ZeroOrderHold => w.line(&format!("d_next[{}] = {}", r.start, c.uy(b, 0))),
-            IrBlockKind::DiscreteIntegrator { .. } => w.line(&format!(
-                "d_next[{ix}] = d[{ix}] + {vb}_GAIN_VALUE * {vb}_SAMPLE_TIME * {}",
-                c.uy(b, 0)
-            )),
-            // Shift the delay line by one sample (#174).
-            IrBlockKind::Delay { .. } => {
-                let last = r.end - 1;
-                if r.len() > 1 {
-                    w.line(&format!(
-                        "d_next[{}:{last}] = d[{}:{}]",
-                        r.start,
-                        r.start + 1,
-                        r.end
-                    ));
+        if let Some(r) = &b.disc_state {
+            // Element-wise states use a slice (#162); a single state keeps `d[i]`.
+            let ix = if r.len() > 1 {
+                format!("{}:{}", r.start, r.end)
+            } else {
+                r.start.to_string()
+            };
+            match &b.kind {
+                IrBlockKind::UnitDelay { .. } => w.line(&format!("d_next[{ix}] = {}", c.uy(b, 0))),
+                IrBlockKind::ZeroOrderHold => {
+                    w.line(&format!("d_next[{}] = {}", r.start, c.uy(b, 0)))
                 }
-                w.line(&format!("d_next[{last}] = {}", c.uy(b, 0)));
+                IrBlockKind::DiscreteIntegrator { .. } => w.line(&format!(
+                    "d_next[{ix}] = d[{ix}] + {vb}_GAIN_VALUE * {vb}_SAMPLE_TIME * {}",
+                    c.uy(b, 0)
+                )),
+                // Shift the delay line by one sample (#174).
+                IrBlockKind::Delay { .. } => {
+                    let last = r.end - 1;
+                    if r.len() > 1 {
+                        w.line(&format!(
+                            "d_next[{}:{last}] = d[{}:{}]",
+                            r.start,
+                            r.start + 1,
+                            r.end
+                        ));
+                    }
+                    w.line(&format!("d_next[{last}] = {}", c.uy(b, 0)));
+                }
+                IrBlockKind::DiscreteTransferFcn { .. } => w.line(&format!(
+                    "d_next[{0}:{1}] = {vb}_A @ d[{0}:{1}] + {vb}_B * {2}",
+                    r.start,
+                    r.end,
+                    c.uy(b, 0)
+                )),
+                _ => {}
             }
-            IrBlockKind::DiscreteTransferFcn { .. } => w.line(&format!(
-                "d_next[{0}:{1}] = {vb}_A @ d[{0}:{1}] + {vb}_B * {2}",
-                r.start,
-                r.end,
-                c.uy(b, 0)
-            )),
-            _ => {}
         }
         if let Some(held) = &b.held_output {
             let output = b
