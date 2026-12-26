@@ -1042,6 +1042,28 @@ fn init_fcn_script_variables_are_imported() {
 }
 
 #[test]
+fn init_script_array_reads_are_evaluated_without_executing_index_assignment() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("m.slx");
+    std::fs::write(&p, slx_with_init("init_params;")).unwrap();
+    std::fs::write(
+        d.path().join("init_params.m"),
+        "Kp = z(2,1); z = [11 12;21 22]; z(1) = 100;\n",
+    )
+    .unwrap();
+    let imp = read_slx(&p).unwrap();
+    assert_eq!(imp.model.variables.len(), 2);
+    let ws = sim_core::workspace::Workspace::from_definitions(&imp.model.variables).unwrap();
+    assert_eq!(ws.get("Kp"), Some(&sim_core::expr::Value::Scalar(21.0)));
+    assert_eq!(
+        sim_core::expr::parse_value_in("z(1)", &ws),
+        Ok(sim_core::expr::Value::Scalar(11.0))
+    );
+    let diagnostics = sim_core::validate::validate_model(&imp.model);
+    assert!(!sim_core::diag::has_errors(&diagnostics), "{diagnostics:?}");
+}
+
+#[test]
 fn init_callback_ignores_block_comments_without_affecting_control_flow() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("m.slx");
