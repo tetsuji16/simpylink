@@ -142,20 +142,24 @@ impl<'a> Ctx<'a> {
                 .map(|g| (path.clone(), g))
                 .or_else(scoped_target)
                 .or_else(|| {
-                    self.locals.keys().find_map(|p| {
+                    // A duplicate global tag is invalid model-wide, even if
+                    // only one candidate happens to be in the receiver's scope.
+                    let mut global = None;
+                    for p in self.locals.keys() {
                         let system = self.model.system(p)?;
-                        system
-                            .blocks
-                            .iter()
-                            .find(|g| {
-                                g.block_type == "Goto"
-                                    && g.params.get("GotoTag").map(String::as_str).unwrap_or("A")
-                                        == tag
-                                    && g.params.get("TagVisibility").map(String::as_str)
-                                        == Some("global")
-                            })
-                            .map(|g| (p.clone(), g))
-                    })
+                        for g in system.blocks.iter().filter(|g| {
+                            g.block_type == "Goto"
+                                && g.params.get("GotoTag").map(String::as_str).unwrap_or("A") == tag
+                                && g.params.get("TagVisibility").map(String::as_str)
+                                    == Some("global")
+                        }) {
+                            if global.is_some() {
+                                return None;
+                            }
+                            global = Some((p.clone(), g));
+                        }
+                    }
+                    global.filter(|(p, _)| self.model.same_atomic_scope(path, p))
                 })?;
             let d = self.locals.get(&target.0)?.get(&PortRef {
                 block: target.1.sid,
