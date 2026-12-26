@@ -493,58 +493,6 @@ fn patch_orientations(
     Ok(())
 }
 
-/// Sets the text of the first `<P Name="{name}">` below `e`; true if one was found.
-fn set_first_p(e: &mut XmlElement, name: &str, value: &str) -> bool {
-    for node in &mut e.children {
-        if let XmlNode::Element(c) = node {
-            if c.name == "P" && c.attr("Name").as_deref() == Some(name) {
-                c.set_text(value);
-                return true;
-            }
-            if set_first_p(c, name, value) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Differential export (#160): when the solver or fixed step changed since import,
-/// updates `SolverName` / `FixedStep` in the XML config set (`configSet0.xml`) or the
-/// model element of `blockdiagram.xml`. Unchanged settings leave the parts untouched.
-fn patch_solver_settings(
-    pkg: &mut OpcPackage,
-    model: &Model,
-    preserved: &PreservedData,
-) -> Result<(), SlxError> {
-    let (old, new) = (&preserved.baseline.config, &model.config);
-    if old.solver == new.solver && old.fixed_step == new.fixed_step {
-        return Ok(());
-    }
-    let step = new
-        .fixed_step
-        .map(|h| format!("{h}"))
-        .unwrap_or_else(|| "auto".into());
-    for part in ["simulink/configSet0.xml", BD] {
-        let Some(data) = pkg.part(part).map(|p| p.data.clone()) else {
-            continue;
-        };
-        let mut doc = parse_xml(part, &data)?;
-        let Some(root) = doc.root_mut() else {
-            continue;
-        };
-        let mut changed = set_first_p(root, "SolverName", new.solver.simulink_name());
-        if new.solver.is_fixed_step() {
-            changed |= set_first_p(root, "FixedStep", &step);
-        }
-        if changed {
-            pkg.set_part(part, write_xml(&doc));
-            return Ok(());
-        }
-    }
-    Ok(())
-}
-
 /// Splits a Simulink number list.
 ///
 /// Returns the values that could be read and, if any element was not a number, the
@@ -1218,123 +1166,27 @@ fn config_values(pkg: &OpcPackage, warnings: &mut Vec<String>) -> BTreeMap<Strin
     out
 }
 
-/// Active config-set solver properties as name to string value.
+/// Effective solver settings have one owner. Do not borrow omitted keys from
+/// inactive configurations or unrelated XML Model metadata.
 fn solver_settings(pkg: &OpcPackage, warnings: &mut Vec<String>) -> BTreeMap<String, String> {
-    let json_path = pkg
-        .part("simulink/configSetInfo.json")
-        .and_then(|p| serde_json::from_slice::<serde_json::Value>(&p.data).ok())
-        .and_then(|v| {
-            v.get("ConfigSetInfo")?
-                .as_array()?
-                .iter()
-                .find(|x| x.get("Active").and_then(|a| a.as_bool()) == Some(true))?
-                .get("PartName")?
-                .as_str()
-                .map(|s| s.trim_start_matches('/').to_string())
-        })
-        .filter(|s| pkg.part(s).is_some())
-        .or_else(|| {
-            pkg.part("simulink/configSet0.json")
-                .map(|_| "simulink/configSet0.json".to_string())
-        });
-    if let Some(path) = json_path {
-        let Some(part) = pkg.part(&path) else {
-            return BTreeMap::new();
-        };
-        let Ok(value) = serde_json::from_slice::<serde_json::Value>(&part.data) else {
-            return BTreeMap::new();
-        };
-        let mut out = BTreeMap::new();
-        if let Some(items) = value
-            .pointer("/_properties/Components/_elements")
-            .and_then(|v| v.as_array())
-        {
-            for item in items {
-                if item.get("_object_class").and_then(|v| v.as_str()) != Some("Simulink.SolverCC") {
-                    continue;
-                }
-                if let Some(props) = item.pointer("/_properties").and_then(|v| v.as_object()) {
-                    for (key, value) in props {
-                        if let Some(s) = value.as_str() {
-                            out.insert(key.clone(), s.to_string());
-                        } else if value.is_number() || value.is_boolean() {
-                            out.insert(key.clone(), value.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        if !out.is_empty() {
-            return out;
-        }
-    }
-    for (info, fallback) in [
-        ("simulink/configSetInfo.xml", "simulink/configSet0.xml"),
-        ("", "simulink/configSet0.xml"),
-    ] {
-        let target = if !info.is_empty() {
-            let doc = match pkg.part(info) {
-                Some(p) => match parse_xml(info, &p.data) {
-                    Ok(d) => Some(d),
-                    Err(e) => {
-                        warnings.push(format!("{info}: could not be parsed ({e}); ignored"));
-                        None
-                    }
-                },
-                None => None,
-            };
-            doc.and_then(|d| {
-                d.root()
-                    .and_then(|r| {
-                        r.children_named("ConfigSet")
-                            .find(|e| e.attr("Active").as_deref() == Some("true"))
-                    })
-                    .and_then(|e| e.attr("PartName"))
-            })
-            .map(|p| p.trim_start_matches('/').to_string())
-            .unwrap_or_else(|| fallback.to_string())
-        } else {
-            fallback.to_string()
-        };
-        if let Some(part) = pkg.part(&target) {
-            let doc = match parse_xml(&target, &part.data) {
-                Ok(d) => d,
-                Err(e) => {
-                    warnings.push(format!("{target}: could not be parsed ({e}); ignored"));
-                    continue;
-                }
-            };
-            if let Some(root) = doc.root() {
-                let mut solver = None;
-                fn find_solver(
-                    e: &XmlElement,
-                    inside: bool,
-                    out: &mut Option<BTreeMap<String, String>>,
-                ) {
-                    let is_solver = inside
-                        || (e.name == "Object"
-                            && e.attr("ClassName").as_deref() == Some("Simulink.SolverCC"));
-                    if is_solver {
-                        let values: BTreeMap<_, _> = e
-                            .children_named("P")
-                            .filter_map(|p| Some((p.attr("Name")?, p.text())))
-                            .collect();
-                        if !values.is_empty() {
-                            *out = Some(values);
-                        }
-                    }
-                    for c in e.elements() {
-                        find_solver(c, is_solver, out);
-                    }
-                }
-                find_solver(root, false, &mut solver);
-                if let Some(values) = solver {
-                    return values;
-                }
+    match crate::solver_config::selected_settings(pkg) {
+        Ok(Some(values)) => values,
+        Ok(None) => config_values(pkg, warnings),
+        Err(error) => {
+            // Preserve the legacy read-only fallback only if no configuration
+            // set exists. An unreadable or ambiguous declared configuration is
+            // not permission to mix other configurations into its settings.
+            if pkg.parts.iter().any(|p| {
+                p.name.starts_with("simulink/configSet")
+                    && (p.name.ends_with(".xml") || p.name.ends_with(".json"))
+            }) {
+                warnings.push(format!("{error}; using default solver settings"));
+                BTreeMap::new()
+            } else {
+                config_values(pkg, warnings)
             }
         }
     }
-    BTreeMap::new()
 }
 
 fn contains_assertion(root: &System) -> bool {
@@ -1354,7 +1206,7 @@ fn contains_assertion(root: &System) -> bool {
 
 /// Decode a JSON value while refusing duplicate object keys. A last-wins map
 /// would otherwise conceal a conflicting assertion configuration or reference.
-struct UniqueJson(serde_json::Value);
+pub(crate) struct UniqueJson(pub(crate) serde_json::Value);
 
 impl<'de> serde::Deserialize<'de> for UniqueJson {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1411,7 +1263,7 @@ impl<'de> serde::Deserialize<'de> for UniqueJson {
     }
 }
 
-fn is_config_set_ref(class: &str) -> bool {
+pub(crate) fn is_config_set_ref(class: &str) -> bool {
     class == "ConfigSetRef" || class.ends_with(".ConfigSetRef")
 }
 
@@ -1678,7 +1530,6 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
     // Optional parts that cannot be parsed are collected here and reported at the end.
     let mut part_warnings: Vec<String> = Vec::new();
     let settings = solver_settings(&pkg, &mut part_warnings);
-    let config = config_values(&pkg, &mut part_warnings);
     if pkg
         .part("simulink/configSet0.json")
         .is_some_and(|p| serde_json::from_slice::<serde_json::Value>(&p.data).is_err())
@@ -1687,12 +1538,7 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
             .warnings
             .push("cannot parse configSet0.json".into());
     }
-    let value = |key: &str| {
-        settings
-            .get(key)
-            .cloned()
-            .or_else(|| config.get(key).cloned())
-    };
+    let value = |key: &str| settings.get(key).cloned();
     let mut num = |k: &str, default: f64| {
         let raw = value(k)?;
         if raw == "auto" && ["MaxStep", "RelTol", "AbsTol"].contains(&k) {
@@ -1747,8 +1593,6 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
         .get("SolverName")
         .or_else(|| settings.get("Solver"))
         .cloned()
-        .or_else(|| config.get("SolverName").cloned())
-        .or_else(|| config.get("Solver").cloned())
         .as_deref()
     {
         Some("ode45") => model.config.solver = SolverKind::Ode45,
@@ -1964,10 +1808,7 @@ fn import_callback_scripts(pkg: &OpcPackage, dir: &Path, imp: &mut SlxImport) {
     if imp.model.config.solver.is_fixed_step() && imp.model.config.fixed_step.is_none() {
         let mut ignored = vec![];
         let settings = solver_settings(pkg, &mut ignored);
-        let raw = settings
-            .get("FixedStep")
-            .cloned()
-            .or_else(|| config_values(pkg, &mut ignored).get("FixedStep").cloned());
+        let raw = settings.get("FixedStep").cloned();
         if let Some(raw) = raw.filter(|r| r.trim() != "auto") {
             let ws = sim_core::workspace::Workspace::from_definitions(&imp.model.variables)
                 .unwrap_or_else(|_| sim_core::workspace::Workspace::new());
@@ -2250,7 +2091,11 @@ pub fn write_slx_bytes(
         }
         let mut package = crate::patch::patch_package(model, preserved)?;
         patch_orientations(&mut package, model, preserved)?;
-        patch_solver_settings(&mut package, model, preserved)?;
+        crate::solver_config::patch_settings(
+            &mut package,
+            &preserved.baseline.config,
+            &model.config,
+        )?;
         return write_package(&package);
     }
     write_package(&crate::create::create_package(
