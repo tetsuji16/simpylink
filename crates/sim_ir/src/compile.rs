@@ -864,9 +864,23 @@ fn make_channel_names_unique(logs: &mut [IrLog], diags: &mut Vec<Diagnostic>) {
             log.name = name;
         }
     }
-    // Unreachable by construction; checked so that a later change to the naming rules
-    // cannot silently ship a model with two identical columns.
-    let mut seen = BTreeSet::new();
+    // The format-1 CSV always prepends its sample-time column, independently
+    // of the signal metadata. Reserve its exact spelling *after* the existing
+    // alias allocation, so unrelated explicit time_2/Time names stay stable.
+    if let Some(log) = logs.iter_mut().find(|log| log.name == "time") {
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("time_{suffix}");
+            if used.insert(candidate.clone()) {
+                log.name = candidate;
+                break;
+            }
+            suffix += 1;
+        }
+    }
+    // Unreachable by construction; checked so that a later naming change
+    // cannot silently ship a CSV with two identical columns, including time.
+    let mut seen = BTreeSet::from(["time".to_string()]);
     for log in logs.iter() {
         if !seen.insert(log.name.clone()) {
             diags.push(Diagnostic::error(
