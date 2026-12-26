@@ -312,6 +312,22 @@ pub struct Branch {
 }
 
 impl Model {
+    /// Locate a globally unique SID in its containing system.
+    pub fn block_path(&self, sid: BlockId) -> Option<SystemPath> {
+        let mut todo = vec![(&self.root, SystemPath::root())];
+        while let Some((system, path)) = todo.pop() {
+            if system.block(sid).is_some() {
+                return Some(path);
+            }
+            for block in system.blocks.iter().rev() {
+                if let Some(child) = &block.system {
+                    todo.push((child, path.child(block.sid)));
+                }
+            }
+        }
+        None
+    }
+
     /// Lowest format version that can represent this model (1 unless a v2 feature is used).
     pub fn required_format_version(&self) -> u32 {
         if !self.variables.is_empty()

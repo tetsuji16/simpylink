@@ -3123,6 +3123,7 @@ name = "sim_slx"
 version = "0.4.1"
 dependencies = [
  "quick-xml",
+ "serde",
  "serde_json",
  "sim_core",
  "tempfile",

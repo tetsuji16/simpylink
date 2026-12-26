@@ -950,6 +950,7 @@ fn vector_codegen(kind: &IrBlockKind) -> bool {
             | IrBlockKind::Selector { .. }
             | IrBlockKind::Scope
             | IrBlockKind::Display
+            | IrBlockKind::Assertion { .. }
             | IrBlockKind::ToWorkspace { .. }
             | IrBlockKind::Outport { .. }
             | IrBlockKind::Terminator
