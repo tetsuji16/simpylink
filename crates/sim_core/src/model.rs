@@ -373,6 +373,31 @@ impl Model {
         }
         Some(sys)
     }
+    /// Whether two systems lie within the same nearest atomic subsystem boundary.
+    /// The root and its virtual descendants form one scope; a nested atomic
+    /// subsystem starts another. Invalid paths never share a scope.
+    pub fn same_atomic_scope(&self, a: &SystemPath, b: &SystemPath) -> bool {
+        self.atomic_scope(a)
+            .is_some_and(|owner| self.atomic_scope(b) == Some(owner))
+    }
+
+    fn atomic_scope<'p>(&self, path: &'p SystemPath) -> Option<&'p [BlockId]> {
+        let mut system = &self.root;
+        let mut owner_len = 0;
+        for (index, sid) in path.0.iter().enumerate() {
+            let block = system.block(*sid)?;
+            system = block.system.as_ref()?;
+            if block
+                .params
+                .get("TreatAsAtomicUnit")
+                .is_some_and(|v| v == "on")
+            {
+                owner_len = index + 1;
+            }
+        }
+        Some(&path.0[..owner_len])
+    }
+
     /// Mutable system at `path`.
     pub fn system_mut(&mut self, path: &SystemPath) -> Option<&mut System> {
         let mut sys = &mut self.root;
