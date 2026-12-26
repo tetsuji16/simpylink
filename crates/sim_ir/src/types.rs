@@ -286,6 +286,13 @@ pub enum IrBlockKind {
     },
     /// Scope sink, logged as one channel per input.
     Scope,
+    /// Assertion sink: check its input at accepted scheduler sample times.
+    Assertion {
+        /// Whether the local assertion is enabled.
+        enabled: bool,
+        /// Stop with an error rather than warn and continue.
+        stop_on_failure: bool,
+    },
     /// Delay by `n` samples (#174); `n == 0` passes the input through.
     Delay {
         /// Number of samples of delay.
@@ -492,7 +499,8 @@ impl IrBlockKind {
             | IrBlockKind::Pulse { .. }
             | IrBlockKind::RepeatingSequence { .. }
             | IrBlockKind::Ramp { .. }
-            | IrBlockKind::FromWorkspace { .. } => false,
+            | IrBlockKind::FromWorkspace { .. }
+            | IrBlockKind::Assertion { .. } => false,
             IrBlockKind::Gain { .. }
             | IrBlockKind::GainVector { .. }
             | IrBlockKind::Mux { .. }

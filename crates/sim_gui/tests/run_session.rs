@@ -198,3 +198,57 @@ fn run_records_revision_and_rerun_clears_stale() {
     );
     assert_eq!(st.results_revision, Some(st.revision));
 }
+
+#[test]
+fn assertion_warning_is_visible_after_successful_gui_run() {
+    let mut st = AppState::new();
+    st.open_path(&fixture("step_gain_scope.json")).unwrap();
+    st.doc.model.name = "assertion_warning_gui_test".into();
+    let a = sim_core::library::new_block(
+        &st.doc.model.root,
+        "Assertion",
+        BlockId(4),
+        sim_core::geom::Point::new(300.0, 0.0),
+    )
+    .unwrap();
+    st.doc.model.root.blocks.push(a);
+    st.doc
+        .model
+        .root
+        .block_mut(BlockId(4))
+        .unwrap()
+        .params
+        .insert("stopWhenAssertionFail".into(), "off".into());
+    st.doc.model.root.lines.push(sim_core::model::Line {
+        id: sim_core::ids::LineId(3),
+        src: sim_core::model::PortRef {
+            block: BlockId(2),
+            port: 1,
+        },
+        dst: Some(sim_core::model::PortRef {
+            block: BlockId(4),
+            port: 1,
+        }),
+        points: vec![],
+        branches: vec![],
+        name: String::new(),
+    });
+    st.doc.model.next_sid = 5;
+    st.doc.model.next_line_id = 4;
+    assert!(!st.show_bottom);
+    run_to_completion(&mut st);
+    assert!(st.status.contains("1 assertion warning"), "{}", st.status);
+    assert!(st.show_bottom);
+    let w = st
+        .diagnostics
+        .iter()
+        .find(|d| d.code == "W_ASSERTION_FAILED")
+        .unwrap();
+    assert_eq!(w.location.block, Some(BlockId(4)));
+    assert!(w.message.contains("t=0.0"));
+    assert!(st.run_log.iter().any(|l| l.contains("WARNING: Assertion")));
+    assert_eq!(
+        st.results.as_ref().unwrap().channels[0].values,
+        vec![0.0, 0.0, 6.0, 6.0, 6.0]
+    );
+}

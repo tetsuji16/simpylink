@@ -10,13 +10,14 @@ use sim_core::model::SolverKind;
 
 const ERR: Color32 = Color32::from_rgb(0xD0, 0x30, 0x30);
 /// Library headings in Simulink order.
-pub const LIBRARIES: [&str; 6] = [
+pub const LIBRARIES: [&str; 7] = [
     "Sources",
     "Sinks",
     "Math Operations",
     "Continuous",
     "Discrete",
     "Ports & Subsystems",
+    "Model Verification",
 ];
 
 /// Blocks listed under "Commonly Used Blocks" (Simulink's own selection, limited to supported blocks).
