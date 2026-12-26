@@ -168,7 +168,7 @@ pub mod canvas { pub mod view; pub mod hit; pub mod route; pub mod controller; p
 | コマンド | 動作 | 終了コード |
 |---|---|---|
 | `simpylink` / `simpylink gui [FILE]` | GUI 起動（FILE は .json、M5以降 .slx も可） | 0 |
-| `simpylink codegen <MODEL.json> -o <OUT.py>` | コンパイル + Python 生成。警告は stderr に `warning[CODE]: msg` | 0 成功 / 3 モデル・コンパイルエラー / 4 I/O エラー |
+| `simpylink codegen <MODEL.json> -o <OUT.py>` | コンパイル + Python 生成。明示された別の出力ファイルは上書きできるが、入力モデルと同じファイルへの出力は拒否する（#353）。警告は stderr に `warning[CODE]: msg` | 0 成功 / 3 モデル・コンパイルエラー / 4 I/O エラー |
 | `simpylink run <MODEL.json> --out-dir <DIR> [--python <PATH>] [--keep-script]` | 生成 → `<DIR>/<name>.py` に保存 → 実行 → 結果確認 | 0 成功 / 1 Python 実行失敗 / 3 モデルエラー / 4 I/O / 5 Python 環境不備 |
 | `simpylink check-python [--python <PATH>]` | Python と numpy/scipy の確認結果を表示 | 0 OK / 5 不備 |
 
