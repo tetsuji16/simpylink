@@ -6,6 +6,19 @@ use crate::model::{Block, Branch, Line, Model, Orientation, PortRef, SimConfig, 
 use crate::path::SystemPath;
 use std::collections::{BTreeMap, BTreeSet};
 
+// Direction is part of the key: an output and an input on the same block/port
+// are independent endpoints.
+type HistoricalPort = (LineId, bool, PortRef);
+
+/// An inverse line edit with the exact out-of-range endpoints that already existed.
+/// Only applying an edit can create this payload; a fresh command cannot opt out
+/// of port validation. Missing blocks and input conflicts are never exempted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoricalLineEdit {
+    command: Box<Command>,
+    invalid_ports: BTreeSet<HistoricalPort>,
+}
+
 /// A model edit. `apply` returns its inverse.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -104,6 +117,8 @@ pub enum Command {
         /// The new form of the line.
         line: Line,
     },
+    /// Replays an inverse with previously diagnosed out-of-range line endpoints.
+    HistoricalLineEdit(HistoricalLineEdit),
     /// Replaces the simulation settings.
     SetConfig {
         /// New settings.
@@ -169,6 +184,7 @@ pub fn command_label(cmd: &Command) -> String {
         Command::AddLine { .. } => "Connect",
         Command::RemoveLine { .. } => "Delete Line",
         Command::ReplaceLine { .. } => "Edit Line",
+        Command::HistoricalLineEdit(edit) => return command_label(&edit.command),
         Command::SetConfig { .. } => "Edit Configuration",
         Command::SetVariables { .. } => "Edit Variables",
         Command::Batch { label, .. } => return label.clone(),
@@ -289,12 +305,42 @@ fn check_line_endpoints(
     line: &Line,
     ignore: Option<LineId>,
     check_port_range: bool,
+    historical_ports: &BTreeSet<HistoricalPort>,
 ) -> Result<(), EditError> {
-    check_endpoint(sys, line.src, true, check_port_range)?;
+    let check_range =
+        |p, is_output| check_port_range && !historical_ports.contains(&(line.id, is_output, p));
+    check_endpoint(sys, line.src, true, check_range(line.src, true))?;
     for d in line.destinations() {
-        check_endpoint(sys, d, false, check_port_range)?;
+        check_endpoint(sys, d, false, check_range(d, false))?;
     }
     check_inputs_free(sys, line, ignore)
+}
+
+/// Capture only diagnosed range errors, not missing endpoints or unknown counts.
+fn record_historical_ports(sys: &System, line: &Line, ports: &mut BTreeSet<HistoricalPort>) {
+    let mut record = |p: PortRef, is_output| {
+        if matches!(
+            check_endpoint(sys, p, is_output, true),
+            Err(EditError::PortNotFound(_))
+        ) {
+            ports.insert((line.id, is_output, p));
+        }
+    };
+    record(line.src, true);
+    for d in line.destinations() {
+        record(d, false);
+    }
+}
+
+fn historical_inverse(command: Command, invalid_ports: BTreeSet<HistoricalPort>) -> Command {
+    if invalid_ports.is_empty() {
+        command
+    } else {
+        Command::HistoricalLineEdit(HistoricalLineEdit {
+            command: Box::new(command),
+            invalid_ports,
+        })
+    }
 }
 
 /// Raises the next-id counters past every id in the model. [`ensure_id_space`] has
@@ -329,6 +375,7 @@ fn ensure_id_space(cmd: &Command) -> Result<(), EditError> {
                 && modified_lines.iter().all(line_ok)
         }
         Command::AddLine { line, .. } | Command::ReplaceLine { line, .. } => line_ok(line),
+        Command::HistoricalLineEdit(edit) => return ensure_id_space(&edit.command),
         _ => true,
     };
     if ok {
@@ -357,6 +404,14 @@ fn translate_line(l: &mut Line, dx: f64, dy: f64) {
 
 /// Applies a command and returns its inverse.
 pub fn apply(model: &mut Model, cmd: Command) -> Result<Command, EditError> {
+    apply_with_historical_ports(model, cmd, &BTreeSet::new())
+}
+
+fn apply_with_historical_ports(
+    model: &mut Model,
+    cmd: Command,
+    historical_ports: &BTreeSet<HistoricalPort>,
+) -> Result<Command, EditError> {
     ensure_id_space(&cmd)?;
     match cmd {
         Command::AddBlock { path, block } => {
@@ -407,21 +462,36 @@ pub fn apply(model: &mut Model, cmd: Command) -> Result<Command, EditError> {
                 .cloned()
                 .collect();
             let rl: BTreeSet<LineId> = removed_lines.iter().map(|l| l.id).collect();
+            // Capture historical endpoint diagnostics before removing their blocks.
+            let mut invalid_ports = BTreeSet::new();
+            for l in &removed_lines {
+                record_historical_ports(sys, l, &mut invalid_ports);
+            }
+            let mut modified = vec![];
+            let mut replacements = BTreeMap::new();
+            for l in sys.lines.iter().filter(|l| !rl.contains(&l.id)) {
+                if let Some(n) = prune_line(l, &bset) {
+                    record_historical_ports(sys, l, &mut invalid_ports);
+                    modified.push(l.clone());
+                    replacements.insert(l.id, n);
+                }
+            }
             sys.blocks.retain(|b| !bset.contains(&b.sid));
             sys.lines.retain(|l| !rl.contains(&l.id));
-            let mut modified = vec![];
-            for l in sys.lines.iter_mut() {
-                if let Some(n) = prune_line(l, &bset) {
-                    modified.push(l.clone());
+            for l in &mut sys.lines {
+                if let Some(n) = replacements.remove(&l.id) {
                     *l = n;
                 }
             }
-            Ok(Command::RestoreItems {
-                path,
-                blocks: removed_blocks,
-                lines: removed_lines,
-                modified_lines: modified,
-            })
+            Ok(historical_inverse(
+                Command::RestoreItems {
+                    path,
+                    blocks: removed_blocks,
+                    lines: removed_lines,
+                    modified_lines: modified,
+                },
+                invalid_ports,
+            ))
         }
         Command::RestoreItems {
             path,
@@ -456,14 +526,13 @@ pub fn apply(model: &mut Model, cmd: Command) -> Result<Command, EditError> {
                     *existing = l.clone();
                 }
             }
-            // These lines already existed before the delete operation. Preserve
-            // historical out-of-range ports while still checking block references
-            // and conflicts against the final restored state.
+            // Only a captured inverse can restore an already diagnosed range
+            // error. Fresh RestoreItems checks both sets of lines strictly.
             for l in &modified_lines {
-                check_line_endpoints(&probe, l, Some(l.id), false)?;
+                check_line_endpoints(&probe, l, Some(l.id), true, historical_ports)?;
             }
             for l in &lines {
-                check_line_endpoints(&probe, l, None, true)?;
+                check_line_endpoints(&probe, l, None, true, historical_ports)?;
                 probe.insert_line_sorted(l.clone());
             }
             let inv = Command::DeleteItems {
@@ -600,7 +669,7 @@ pub fn apply(model: &mut Model, cmd: Command) -> Result<Command, EditError> {
             }
             // Keep AddLine's historical behavior: port ranges are diagnosed by model
             // validation, allowing users to connect blocks before fixing parameters.
-            check_line_endpoints(sys, &line, None, false)?;
+            check_line_endpoints(sys, &line, None, false, historical_ports)?;
             let id = line.id;
             sys.insert_line_sorted(line);
             bump_ids(model);
@@ -618,16 +687,22 @@ pub fn apply(model: &mut Model, cmd: Command) -> Result<Command, EditError> {
         }
         Command::ReplaceLine { path, line } => {
             let sys = sys_mut(model, &path)?;
-            if sys.line(line.id).is_none() {
-                return Err(EditError::LineNotFound(line.id));
-            }
-            check_line_endpoints(sys, &line, Some(line.id), true)?;
+            let previous = sys.line(line.id).ok_or(EditError::LineNotFound(line.id))?;
+            check_line_endpoints(sys, &line, Some(line.id), true, historical_ports)?;
+            let mut invalid_ports = BTreeSet::new();
+            record_historical_ports(sys, previous, &mut invalid_ports);
             let x = sys
                 .line_mut(line.id)
                 .ok_or(EditError::LineNotFound(line.id))?;
             let old = std::mem::replace(x, line);
             bump_ids(model);
-            Ok(Command::ReplaceLine { path, line: old })
+            Ok(historical_inverse(
+                Command::ReplaceLine { path, line: old },
+                invalid_ports,
+            ))
+        }
+        Command::HistoricalLineEdit(edit) => {
+            apply_with_historical_ports(model, *edit.command, &edit.invalid_ports)
         }
         Command::SetConfig { config } => {
             let old = std::mem::replace(&mut model.config, config);

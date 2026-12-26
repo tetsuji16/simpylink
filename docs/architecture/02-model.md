@@ -362,6 +362,7 @@ pub enum Command {
     AddLine { path: SystemPath, line: Line },
     RemoveLine { path: SystemPath, line: LineId },
     ReplaceLine { path: SystemPath, line: Line },
+    HistoricalLineEdit(HistoricalLineEdit), // apply が生成する不透明な逆操作
     SetConfig { config: SimConfig },
     Batch { label: String, commands: Vec<Command> },
 }
@@ -395,6 +396,15 @@ ID カウンタ規則：`AddBlock` / `RestoreItems` は `model.next_sid = max(ne
 | ReplaceLine | 同 id を置換 | ReplaceLine{旧} |
 | SetConfig | 置換 | SetConfig{旧} |
 | Batch | 先頭から順に apply。途中で失敗したら、それまでの逆を逆順に適用してロールバックし Err | Batch{同 label, 逆コマンドを逆順} |
+
+### ポート数変更と履歴の復元（#355）
+
+ポート数のパラメータ変更により既存接続が範囲外になった場合は、接続を残し、モデル検証で診断する。削除や配線修復の Undo は、その直前の状態（診断を含む）を正確に復元する必要がある。
+
+通常の `ReplaceLine` と `RestoreItems` はポート範囲を検査する。`apply` が逆操作を構築する際、復元対象に当時すでに存在した範囲外ポートがあれば、ライン ID・入出力方向・ブロック SID・ポート番号を記録し、不透明な `HistoricalLineEdit` に逆操作を包む。当時の例外がない場合は通常の逆コマンドを返す。新規コマンドからこの例外を構築することはできない。
+
+直接の逆操作適用、Undo/Redo、Batch のロールバックは同じ適用経路を用い、記録済みの端点だけをポート範囲検査から除外する。存在しないブロック、他のラインが使用中の入力、後から別の端点が範囲外になった場合の検査は維持する。既存の `AddLine` の診断方針や JSON 形式は変更しない。
+
 
 ```rust
 pub struct History { /* private */ }
