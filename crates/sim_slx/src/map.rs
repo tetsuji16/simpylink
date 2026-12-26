@@ -55,6 +55,8 @@ pub struct PreservedData {
     pub split_systems: bool,
     /// simpylink BlockId to original SLX SID string.
     pub sid_map: BTreeMap<BlockId, String>,
+    /// Imported line identity to its ordinal among original XML Line elements in its system.
+    pub line_ordinals: BTreeMap<LineId, usize>,
     /// Model exactly as imported; used to find edits before writing.
     pub baseline: Model,
 }
@@ -65,6 +67,7 @@ impl Default for PreservedData {
             package: OpcPackage::default(),
             split_systems: false,
             sid_map: BTreeMap::new(),
+            line_ordinals: BTreeMap::new(),
             baseline: Model::new(""),
         }
     }
@@ -667,6 +670,7 @@ struct Reader<'a> {
     pkg: &'a OpcPackage,
     report: ImportReport,
     max_line: u32,
+    line_ordinals: BTreeMap<LineId, usize>,
     sid_map: BTreeMap<String, BlockId>,
     sid_assignments: BTreeMap<String, Vec<BlockId>>,
     sid_occurrences: BTreeMap<String, usize>,
@@ -705,8 +709,9 @@ impl Reader<'_> {
             }
         }
         let unplaced_before = self.unplaced_lines;
-        for l in sys_el.children_named("Line") {
+        for (ordinal, l) in sys_el.children_named("Line").enumerate() {
             if let Some(line) = self.line(l, path, &sys) {
+                self.line_ordinals.insert(line.id, ordinal);
                 sys.insert_line_sorted(line);
             }
         }
@@ -1612,6 +1617,7 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
         pkg: &pkg,
         report: ImportReport::default(),
         max_line: 0,
+        line_ordinals: BTreeMap::new(),
         sid_map: assigned.lookup,
         sid_assignments: assigned.occurrences,
         sid_occurrences: BTreeMap::new(),
@@ -1843,6 +1849,7 @@ pub fn read_slx_bytes(bytes: &[u8], model_name: &str) -> Result<SlxImport, SlxEr
             package: pkg.clone(),
             split_systems: split,
             sid_map: assigned.reverse,
+            line_ordinals: r.line_ordinals,
             baseline,
         },
     })
