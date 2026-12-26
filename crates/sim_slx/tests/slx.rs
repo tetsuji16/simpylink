@@ -584,12 +584,47 @@ fn preserved_export_adds_and_deletes_only_requested_blocks() {
         imp.model
     );
 
-    imp.model.root.blocks.retain(|b| b.sid.0 != 2);
+    sim_core::edit::apply(
+        &mut imp.model,
+        sim_core::edit::Command::DeleteItems {
+            path: sim_core::path::SystemPath::root(),
+            blocks: vec![sim_core::ids::BlockId(2)],
+            lines: vec![],
+        },
+    )
+    .unwrap();
     let out = read_package(&write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap()).unwrap();
     let xml = String::from_utf8_lossy(&out.part("simulink/systems/system_root.xml").unwrap().data);
     assert!(xml.contains("SID=\"1\""));
     assert!(!xml.contains("SID=\"2\""));
-    assert!(xml.contains("<P Name=\"Dst\">2#in:1</P>"));
+    assert!(xml.contains("SID=\"3\""));
+    assert!(!xml.contains("<P Name=\"Dst\">2#in:1</P>"));
+    assert_eq!(
+        read_slx_bytes(&write_package(&out).unwrap(), "m")
+            .unwrap()
+            .model
+            .root
+            .lines,
+        imp.model.root.lines
+    );
+}
+
+#[test]
+fn direct_model_deletion_with_unpruned_represented_endpoint_is_refused() {
+    let root = br#"<System><Block BlockType="Gain" Name="G" SID="1"/><Block BlockType="Terminator" Name="T" SID="2"/><Line><P Name="Src">1#out:1</P><P Name="Dst">2#in:1</P></Line></System>"#;
+    let z = make_zip(&[
+        ("[Content_Types].xml", CT),
+        ("simulink/systems/system_root.xml", root),
+    ]);
+    let mut imp = read_slx_bytes(&z, "m").unwrap();
+    // Bypassing the core edit command leaves a represented dangling block SID.
+    imp.model.root.blocks.retain(|b| b.sid.0 != 2);
+    assert_eq!(imp.model.root.lines, imp.preserved.baseline.root.lines);
+    let err = write_slx_bytes(&imp.model, Some(&imp.preserved)).unwrap_err();
+    assert!(
+        matches!(err, sim_slx::error::SlxError::Unsupported(_)),
+        "{err}"
+    );
 }
 
 #[test]
