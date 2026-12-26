@@ -57,8 +57,14 @@ impl Cursors {
 
     /// Closest cursor to the pointer's time; equal distance retains the active
     /// cursor, including when both occupy the same time.
+    #[cfg(test)]
     pub fn pick(&self, time: &[f64], x: f64) -> usize {
-        let (a, b) = (time[self.samples[0]], time[self.samples[1]]);
+        self.pick_mapped(time, x, |t| t)
+    }
+
+    /// Compare original cursor rows in the same coordinate space the plot uses.
+    pub fn pick_mapped(&self, time: &[f64], x: f64, map: impl Fn(f64) -> f64) -> usize {
+        let (a, b) = (map(time[self.samples[0]]), map(time[self.samples[1]]));
         if a == b {
             return self.active;
         }
@@ -81,8 +87,15 @@ impl Cursors {
         }
     }
 
+    #[cfg(test)]
     pub fn place(&mut self, time: &[f64], x: f64, cursor: usize) {
-        if let Some(i) = nearest_sample(time, x) {
+        self.place_mapped(time, x, cursor, |t| t);
+    }
+
+    /// Select a raw sample by rendered coordinate; inverse rounding cannot
+    /// change a midpoint tie or detach a time from its original value row.
+    pub fn place_mapped(&mut self, time: &[f64], x: f64, cursor: usize, map: impl Fn(f64) -> f64) {
+        if let Some(i) = nearest_mapped_sample(time, x, map) {
             self.active = cursor;
             self.samples[cursor] = i;
         }
@@ -91,21 +104,30 @@ impl Cursors {
 
 /// Nearest recorded sample, including rows where the amplitude is missing.
 /// Ties select the earlier row. Time must already be finite and sorted.
+#[cfg(test)]
+#[cfg(test)]
 fn nearest_sample(time: &[f64], x: f64) -> Option<usize> {
+    nearest_mapped_sample(time, x, |t| t)
+}
+
+fn nearest_mapped_sample(time: &[f64], x: f64, map: impl Fn(f64) -> f64) -> Option<usize> {
     if time.is_empty() || !x.is_finite() {
         return None;
     }
-    let i = time.partition_point(|t| *t < x);
+    // The axis map is nondecreasing. The binary search retains raw sample
+    // indices and does not allocate or materialize a second time axis.
+    let i = time.partition_point(|t| map(*t) < x);
     let chosen = if i == 0 {
         0
-    } else if i == time.len() || (x - time[i - 1]).abs() <= (time[i] - x).abs() {
+    } else if i == time.len() || (x - map(time[i - 1])).abs() <= (map(time[i]) - x).abs() {
         i - 1
     } else {
         i
     };
-    // A mouse gesture always selects the first row of an equal timestamp,
-    // including when the nearest group is on the left of the pointer.
-    Some(time.partition_point(|t| *t < time[chosen]))
+    // Equal raw timestamps, or distinct times that project to the same
+    // floating-point coordinate, retain the first original row.
+    let coordinate = map(time[chosen]);
+    Some(time.partition_point(|t| map(*t) < coordinate))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -191,6 +213,23 @@ mod tests {
         assert_eq!(nearest_sample(&[0.0, 0.0, 2.0], 0.5), Some(0));
         assert_eq!(nearest_sample(&[0.0, 2.0, 2.0], 3.0), Some(1));
         assert_eq!(nearest_sample(&[0.0, 2.0, 2.0], 2.0), Some(1));
+    }
+
+    #[test]
+    fn mapped_midpoint_and_equal_projected_coordinates_use_original_earlier_rows() {
+        let a = 1e308_f64;
+        let b = a.next_up();
+        let time = [a, b];
+        let project = |t| if t == a { 0.0 } else { 1.0 };
+        let mut cursors = Cursors::default();
+        cursors.update(1, &time, 1);
+        assert_eq!(cursors.pick_mapped(&time, 0.5, project), 0);
+        cursors.place_mapped(&time, 0.5, 0, project);
+        assert_eq!(cursors.samples[0], 0);
+        cursors.place_mapped(&time, 0.51, 0, project);
+        assert_eq!(cursors.samples[0], 1);
+        cursors.place_mapped(&time, 0.5, 1, |_| 0.5);
+        assert_eq!(cursors.samples[1], 0);
     }
 
     #[test]

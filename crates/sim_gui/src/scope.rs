@@ -38,7 +38,7 @@ pub fn scope_series(results: &SimResults, sid: BlockId) -> Vec<ScopeSeries> {
                 .time
                 .iter()
                 .zip(&c.values)
-                .filter(|(_, v)| v.is_finite())
+                .filter(|(t, v)| t.is_finite() && v.is_finite())
                 .map(|(t, v)| [*t, *v])
                 .collect(),
         })
@@ -49,32 +49,53 @@ pub fn scope_series(results: &SimResults, sid: BlockId) -> Vec<ScopeSeries> {
 /// The x range is split into `buckets` equal parts; each part keeps its minimum and
 /// its maximum point, in x order. Returns the input unchanged when it is short enough.
 pub fn decimate_min_max(points: &[[f64; 2]], buckets: usize) -> Vec<[f64; 2]> {
+    let axis = match (points.first(), points.last()) {
+        (Some(first), Some(last))
+            if first[0].is_finite() && last[0].is_finite() && first[0] <= last[0] =>
+        {
+            AxisMap::for_range(first[0], last[0])
+        }
+        _ => AxisMap::IDENTITY,
+    };
+    decimate_mapped(points, buckets, axis)
+}
+
+fn decimate_mapped(points: &[[f64; 2]], buckets: usize, axis: AxisMap) -> Vec<[f64; 2]> {
     if buckets == 0 {
         return vec![];
     }
-    if points.len() <= 2 * buckets {
+    let capacity = buckets.saturating_mul(2);
+    if points.len() <= capacity {
         return points.to_vec();
     }
     let (Some(first), Some(last)) = (points.first(), points.last()) else {
         return vec![];
     };
     let (x0, x1) = (first[0], last[0]);
-    let span = x1 - x0;
-    if span.is_nan() || span <= 0.0 {
-        // All samples at one x: keep the extremes.
-        let lo = points
-            .iter()
-            .copied()
-            .fold(*first, |a, p| if p[1] < a[1] { p } else { a });
-        let hi = points
-            .iter()
-            .copied()
-            .fold(*first, |a, p| if p[1] > a[1] { p } else { a });
-        return if lo == hi { vec![lo] } else { vec![lo, hi] };
+    let x0 = axis.display(x0);
+    let span = axis.display(x1) - x0;
+    if !span.is_finite() || span <= 0.0 {
+        // All samples project to one x: retain extrema in original row order.
+        let (mut lo, mut hi) = ((0, *first), (0, *first));
+        for (i, &p) in points.iter().enumerate().skip(1) {
+            if p[1] < lo.1[1] {
+                lo = (i, p);
+            }
+            if p[1] > hi.1[1] {
+                hi = (i, p);
+            }
+        }
+        return if lo.0 == hi.0 {
+            vec![lo.1]
+        } else if lo.0 < hi.0 {
+            vec![lo.1, hi.1]
+        } else {
+            vec![hi.1, lo.1]
+        };
     }
-    let mut out = Vec::with_capacity(2 * buckets);
+    let mut out = Vec::with_capacity(capacity);
     let bucket_of = |x: f64| -> usize {
-        let k = ((x - x0) / span * buckets as f64).floor();
+        let k = ((axis.display(x) - x0) / span * buckets as f64).floor();
         if k.is_nan() || k < 0.0 {
             0
         } else {
@@ -113,16 +134,30 @@ pub fn decimate_min_max(points: &[[f64; 2]], buckets: usize) -> Vec<[f64; 2]> {
 /// The points of `points` (sorted by x) inside `[x0, x1]`, plus one neighbour on
 /// each side so the line reaches the edges of the plot.
 pub fn visible_points(points: &[[f64; 2]], x0: f64, x1: f64) -> &[[f64; 2]] {
-    let start = points.partition_point(|p| p[0] < x0).saturating_sub(1);
-    let end = (points.partition_point(|p| p[0] <= x1) + 1).min(points.len());
+    visible_mapped(points, x0, x1, AxisMap::IDENTITY)
+}
+
+fn visible_mapped(points: &[[f64; 2]], x0: f64, x1: f64, axis: AxisMap) -> &[[f64; 2]] {
+    let start = points
+        .partition_point(|p| axis.display(p[0]) < x0)
+        .saturating_sub(1);
+    let end = (points.partition_point(|p| axis.display(p[0]) <= x1) + 1).min(points.len());
     points.get(start..end).unwrap_or(&[])
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DecimationKey {
+    generation: u64,
+    range: [u64; 2],
+    width: usize,
+    axis: Option<[u64; 2]>,
+}
+
 /// Decimated copies of a Scope's series for one view (#214). Recomputed only when
-/// the data, the visible x range or the plot width changes.
+/// the data, visible x range, plot width or coordinate map changes.
 #[derive(Debug, Clone, Default)]
 pub struct DecimationCache {
-    key: Option<(u64, u64, u64, usize)>,
+    key: Option<DecimationKey>,
     lines: Vec<Vec<[f64; 2]>>,
     computations: u64,
 }
@@ -138,11 +173,37 @@ impl DecimationCache {
         x1: f64,
         width_px: usize,
     ) -> &[Vec<[f64; 2]>] {
-        let key = (data_generation, x0.to_bits(), x1.to_bits(), width_px);
+        self.lines_in_space(data_generation, series, x0, x1, width_px, None)
+    }
+
+    // The cache stores raw points but visibility and buckets use exactly the
+    // plotted x coordinate. Inverting viewport endpoints can round away an
+    // entire group of nearly equal projected raw times around an extreme offset.
+    fn lines_in_space(
+        &mut self,
+        data_generation: u64,
+        series: &[ScopeSeries],
+        x0: f64,
+        x1: f64,
+        width_px: usize,
+        axis: Option<AxisMap>,
+    ) -> &[Vec<[f64; 2]>] {
+        let key = DecimationKey {
+            generation: data_generation,
+            range: [x0.to_bits(), x1.to_bits()],
+            width: width_px,
+            axis: axis.map(|map| [map.origin.to_bits(), map.unit.to_bits()]),
+        };
         if self.key != Some(key) || self.lines.len() != series.len() {
             self.lines = series
                 .iter()
-                .map(|s| decimate_min_max(visible_points(&s.points, x0, x1), width_px.max(1)))
+                .map(|s| {
+                    if let Some(map) = axis {
+                        decimate_mapped(visible_mapped(&s.points, x0, x1, map), width_px.max(1), map)
+                    } else {
+                        decimate_min_max(visible_points(&s.points, x0, x1), width_px.max(1))
+                    }
+                })
                 .collect();
             self.key = Some(key);
             self.computations += 1;
@@ -155,36 +216,196 @@ impl DecimationCache {
     }
 }
 
-/// (xmin, xmax, ymin, ymax) with 5 % y margin.
+// egui_plot's affine arithmetic needs a well-conditioned finite span. Keep
+// ordinary plot coordinates intact, but use a stable power-of-two unit and
+// origin for extreme ranges (including narrow ranges around a huge offset).
+#[derive(Debug, Clone, Copy)]
+struct AxisMap {
+    origin: f64,
+    unit: f64,
+    normalized: bool,
+}
+
+impl AxisMap {
+    const IDENTITY: Self = Self {
+        origin: 0.0,
+        unit: 1.0,
+        normalized: false,
+    };
+
+    fn power_of_two_floor(value: f64) -> f64 {
+        debug_assert!(value.is_finite() && value > 0.0);
+        let bits = value.to_bits();
+        let exponent = bits & 0x7ff0_0000_0000_0000;
+        if exponent != 0 {
+            f64::from_bits(exponent)
+        } else {
+            // Subnormal: use the highest set bit of the significand.
+            f64::from_bits(1_u64 << (63 - bits.leading_zeros()))
+        }
+    }
+
+    fn for_range(lo: f64, hi: f64) -> Self {
+        let span = hi - lo;
+        let magnitude = lo.abs().max(hi.abs());
+        let ordinary = if span == 0.0 {
+            magnitude <= 1e14
+        } else {
+            span.is_finite()
+                && (1e-100..=1e100).contains(&span)
+                && magnitude <= 1e100
+                && span >= magnitude * (8.0 * f64::EPSILON)
+        };
+        if ordinary {
+            return Self::IDENTITY;
+        }
+
+        let (origin, size) = if span == 0.0 {
+            (lo, magnitude * f64::EPSILON)
+        } else if lo < 0.0 && hi > 0.0 {
+            // Preserve zero across both signs, including unequal magnitudes.
+            // Scaling first avoids cancellation and a raw-span overflow.
+            (0.0, magnitude)
+        } else if span.is_finite() {
+            // Center before scaling to preserve adjacent raw values at a
+            // huge same-sign offset, without rounding two large quotients.
+            (lo, span)
+        } else {
+            // Opposite-signed extrema can have no representable raw span.
+            // Scaling about zero first makes both endpoints finite.
+            (0.0, magnitude)
+        };
+        Self {
+            origin,
+            unit: Self::power_of_two_floor(size),
+            normalized: true,
+        }
+    }
+
+    fn display(self, raw: f64) -> f64 {
+        if !self.normalized {
+            return raw;
+        }
+        let delta = raw - self.origin;
+        if delta.is_finite() {
+            delta / self.unit
+        } else {
+            raw / self.unit - self.origin / self.unit
+        }
+    }
+
+    // The inverse is intentionally unclamped for labels: a tick beyond the
+    // representable raw domain cannot be presented as a real signal value.
+    fn raw_unclamped(self, display: f64) -> f64 {
+        if self.normalized {
+            display.mul_add(self.unit, self.origin)
+        } else {
+            display
+        }
+    }
+
+    // Visible-range and pointer queries may extend into the plot's margin;
+    // saturate at the finite domain rather than lose its boundary sample.
+    fn raw(self, display: f64) -> f64 {
+        self.raw_unclamped(display).clamp(-f64::MAX, f64::MAX)
+    }
+
+    fn tick_label(self, display: f64) -> String {
+        let raw = self.raw_unclamped(display);
+        if !raw.is_finite() {
+            String::new()
+        } else if raw == 0.0 {
+            "0".into()
+        } else {
+            // Shortest scientific representation that distinguishes adjacent
+            // finite values. Never label normalized coordinates as raw data.
+            format!("{raw:e}")
+        }
+    }
+
+    fn display_range(self, lo: f64, hi: f64, margin: f64, constant: f64) -> [f64; 2] {
+        let lo = self.display(lo);
+        let hi = self.display(hi);
+        if lo == hi {
+            [lo - constant, hi + constant]
+        } else {
+            let m = (hi - lo) * margin;
+            [lo - m, hi + m]
+        }
+    }
+
+    fn raw_range(self, lo: f64, hi: f64) -> [f64; 2] {
+        let mut lo = self.raw(lo);
+        let mut hi = self.raw(hi);
+        if lo == hi {
+            // At extreme offsets the display margin can round to one raw
+            // value. Use adjacent representable finite values if available.
+            if lo.next_down().is_finite() {
+                lo = lo.next_down();
+            }
+            if hi.next_up().is_finite() {
+                hi = hi.next_up();
+            }
+        }
+        [lo, hi]
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScopeGeometry {
+    x: AxisMap,
+    y: AxisMap,
+    bounds: [f64; 4], // display coordinates
+    raw_extrema: [f64; 4],
+}
+
+impl ScopeGeometry {
+    fn from_series(series: &[ScopeSeries]) -> Option<Self> {
+        let mut xs = [f64::INFINITY, f64::NEG_INFINITY];
+        let mut ys = xs;
+        for &[x, y] in series.iter().flat_map(|s| &s.points) {
+            if x.is_finite() && y.is_finite() {
+                xs = [xs[0].min(x), xs[1].max(x)];
+                ys = [ys[0].min(y), ys[1].max(y)];
+            }
+        }
+        if !xs[0].is_finite() {
+            return None;
+        }
+        let x = AxisMap::for_range(xs[0], xs[1]);
+        let y = AxisMap::for_range(ys[0], ys[1]);
+        let [x0, x1] = x.display_range(xs[0], xs[1], 0.0, 0.5);
+        let [y0, y1] = y.display_range(ys[0], ys[1], 0.05, 1.0);
+        Some(Self {
+            x,
+            y,
+            bounds: [x0, x1, y0, y1],
+            raw_extrema: [xs[0], xs[1], ys[0], ys[1]],
+        })
+    }
+
+    fn empty() -> Self {
+        Self {
+            x: AxisMap::IDENTITY,
+            y: AxisMap::IDENTITY,
+            bounds: [-0.5, 0.5, -1.0, 1.0],
+            raw_extrema: [-0.5, 0.5, -1.0, 1.0],
+        }
+    }
+}
+
+/// (xmin, xmax, ymin, ymax) with 5 % y margin where representable.
+/// Returns finite raw bounds; painting uses the corresponding display range.
 pub fn autoscale_bounds(series: &[ScopeSeries]) -> Option<(f64, f64, f64, f64)> {
-    let pts: Vec<[f64; 2]> = series
-        .iter()
-        .flat_map(|s| s.points.iter().copied())
-        .collect();
-    if pts.is_empty() {
-        return None;
-    }
-    let (mut x0, mut x1, mut y0, mut y1) = (
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-    );
-    for [x, y] in pts {
-        x0 = x0.min(x);
-        x1 = x1.max(x);
-        y0 = y0.min(y);
-        y1 = y1.max(y);
-    }
-    if x0 == x1 {
-        x0 -= 0.5;
-        x1 += 0.5;
-    }
-    if y0 == y1 {
-        return Some((x0, x1, y0 - 1.0, y1 + 1.0));
-    }
-    let m = (y1 - y0) * 0.05;
-    Some((x0, x1, y0 - m, y1 + m))
+    let g = ScopeGeometry::from_series(series)?;
+    let [x0, x1, y0, y1] = g.bounds;
+    let [x0, x1] = g.x.raw_range(x0, x1);
+    let [y0, y1] = g.y.raw_range(y0, y1);
+    // An asymmetric huge raw range can round distinct endpoints to the same
+    // displayed value near one edge. Never contract past an original extremum
+    // when converting display margins back to the finite raw domain.
+    let [xmin, xmax, ymin, ymax] = g.raw_extrema;
+    Some((x0.min(xmin), x1.max(xmax), y0.min(ymin), y1.max(ymax)))
 }
 
 /// Line colours in the order Simulink's Scope assigns them to signals.
@@ -315,6 +536,49 @@ pub enum ScopeAction {
     Stop,
 }
 
+// Use the normal grid in display space, then reproject only actual finite raw
+// values. Near adjacent huge raw values, several display marks can round to
+// one sample; emit its exact projected coordinate at most once.
+fn axis_grid(input: egui_plot::GridInput, target: f64, axis: AxisMap) -> Vec<egui_plot::GridMark> {
+    if !axis.normalized {
+        return scope_grid(input, target);
+    }
+    let (lo, hi) = input.bounds;
+    let mut out = Vec::new();
+    for mark in scope_grid(input, target) {
+        let raw = axis.raw_unclamped(mark.value);
+        let value = axis.display(raw);
+        if raw.is_finite()
+            && value.is_finite()
+            && lo <= value
+            && value <= hi
+            && out
+                .last()
+                .is_none_or(|prev: &egui_plot::GridMark| prev.value < value)
+        {
+            out.push(egui_plot::GridMark {
+                value,
+                step_size: mark.step_size,
+            });
+        }
+    }
+    out
+}
+
+fn axis_hints(is_x: bool, map: AxisMap) -> egui_plot::AxisHints<'static> {
+    let hints = if is_x {
+        egui_plot::AxisHints::new_x().label_spacing(egui::Rangef::new(28.0, 36.0))
+    } else {
+        egui_plot::AxisHints::new_y()
+    }
+    .tick_label_color(AXES_FG);
+    if map.normalized {
+        hints.formatter(move |mark, _| map.tick_label(mark.value))
+    } else {
+        hints
+    }
+}
+
 /// Information the Scope window shows but does not own.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ScopeInfo {
@@ -337,7 +601,8 @@ pub struct ScopeView {
     pub mode: ScopeMode,
     /// True to show the legend.
     pub legend: bool,
-    pending: Option<[f64; 4]>,
+    pending: Option<[f64; 4]>, // display coordinates
+    geometry: Option<(u64, ScopeGeometry)>,
     press: Option<Pos2>,
     autoscale: bool,
     decimation: DecimationCache,
@@ -350,7 +615,7 @@ pub struct ScopeView {
 pub fn zoom_bounds(mode: ScopeMode, a: [f64; 2], b: [f64; 2], cur: [f64; 4]) -> Option<[f64; 4]> {
     let [x0, x1, y0, y1] = cur;
     let (w, h) = (x1 - x0, y1 - y0);
-    if !(w > 0.0 && h > 0.0) {
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
         return None;
     }
     let click = (a[0] - b[0]).abs() < w * 0.01 && (a[1] - b[1]).abs() < h * 0.01;
@@ -374,7 +639,12 @@ pub fn zoom_bounds(mode: ScopeMode, a: [f64; 2], b: [f64; 2], cur: [f64; 4]) -> 
     } else {
         (a[1].min(b[1]), a[1].max(b[1]))
     };
-    if nx1 - nx0 <= 0.0 || ny1 - ny0 <= 0.0 {
+    if ![nx0, nx1, ny0, ny1].iter().all(|v| v.is_finite())
+        || !(nx1 - nx0).is_finite()
+        || !(ny1 - ny0).is_finite()
+        || nx1 - nx0 <= 0.0
+        || ny1 - ny0 <= 0.0
+    {
         return None;
     }
     Some([nx0, nx1, ny0, ny1])
@@ -693,6 +963,7 @@ fn draw_cursors(
     painter: &egui::Painter,
     frame: Rect,
     transform: &egui_plot::PlotTransform,
+    geometry: ScopeGeometry,
     view: &Cursors,
     time: &[f64],
     channels: &[&Channel],
@@ -702,8 +973,10 @@ fn draw_cursors(
         let Some(p) = point(time, values, *index) else {
             continue;
         };
-        let pos = transform
-            .position_from_point(&egui_plot::PlotPoint::new(p.time, p.value.unwrap_or(0.0)));
+        let pos = transform.position_from_point(&egui_plot::PlotPoint::new(
+            geometry.x.display(p.time),
+            p.value.map_or(0.0, |value| geometry.y.display(value)),
+        ));
         if !pos.x.is_finite() || pos.x < frame.left() || pos.x > frame.right() {
             continue;
         }
@@ -766,9 +1039,15 @@ fn axes(
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, AXES_FG);
     v.window_fill = Color32::from_rgb(0x1E, 0x1E, 0x1E);
     v.window_stroke = Stroke::new(1.0, Color32::from_rgb(0x70, 0x70, 0x70));
-    if reset || view.autoscale {
+    let geometry_changed = view.geometry.is_none_or(|(generation, _)| generation != data_generation);
+    if geometry_changed {
+        let geometry = ScopeGeometry::from_series(series).unwrap_or_else(ScopeGeometry::empty);
+        view.geometry = Some((data_generation, geometry));
+    }
+    let geometry = view.geometry.expect("geometry initialized").1;
+    if reset || view.autoscale || geometry_changed {
         view.autoscale = false;
-        view.pending = autoscale_bounds(series).map(|(x0, x1, y0, y1)| [x0, x1, y0, y1]);
+        view.pending = Some(geometry.bounds);
     }
     let cursor_mode = view.cursors.enabled && view.cursors.usable(channels.len());
     let pan = !cursor_mode && view.mode == ScopeMode::Pan;
@@ -778,12 +1057,10 @@ fn axes(
         .show_background(true)
         .grid_color(GRID)
         .grid_spacing(egui::Rangef::new(4.0, 8.0))
-        .x_grid_spacer(|i| scope_grid(i, 10.0))
-        .y_grid_spacer(|i| scope_grid(i, 8.0))
-        .custom_x_axes(vec![egui_plot::AxisHints::new_x()
-            .label_spacing(egui::Rangef::new(28.0, 36.0))
-            .tick_label_color(AXES_FG)])
-        .custom_y_axes(vec![egui_plot::AxisHints::new_y().tick_label_color(AXES_FG)])
+        .x_grid_spacer(move |i| axis_grid(i, 10.0, geometry.x))
+        .y_grid_spacer(move |i| axis_grid(i, 8.0, geometry.y))
+        .custom_x_axes(vec![axis_hints(true, geometry.x)])
+        .custom_y_axes(vec![axis_hints(false, geometry.y)])
         .show_x(false)
         .show_y(false)
         .allow_drag(pan)
@@ -795,11 +1072,24 @@ fn axes(
             }
             // Only the visible points, at most two per pixel column (#214).
             let b = p.plot_bounds();
+            let [x0, x1] = pending.map_or([b.min()[0], b.max()[0]], |b| [b[0], b[1]]);
             let width_px = p.transform().frame().width().max(1.0) as usize;
-            let lines = decimation.lines(data_generation, series, b.min()[0], b.max()[0], width_px);
+            let lines = decimation.lines_in_space(
+                data_generation,
+                series,
+                x0,
+                x1,
+                width_px,
+                Some(geometry.x),
+            );
             for (i, (s, pts)) in series.iter().zip(lines).enumerate() {
+                let display: Vec<[f64; 2]> = pts
+                    .iter()
+                    .map(|p| [geometry.x.display(p[0]), geometry.y.display(p[1])])
+                    .filter(|p| p[0].is_finite() && p[1].is_finite())
+                    .collect();
                 p.line(
-                    egui_plot::Line::new(s.label.clone(), egui_plot::PlotPoints::from(pts.clone()))
+                    egui_plot::Line::new(s.label.clone(), egui_plot::PlotPoints::from(display))
                         .color(signal_color(i))
                         .width(1.5),
                 );
@@ -815,7 +1105,8 @@ fn axes(
             if let Some(p) = latest {
                 let x = resp.transform.value_from_position(p).x;
                 if x.is_finite() {
-                    view.cursors.place(time, x, view.cursors.pick(time, x));
+                    let mapped = |t| geometry.x.display(t);
+                    view.cursors.place_mapped(time, x, view.cursors.pick_mapped(time, x, mapped), mapped);
                     r.request_focus();
                 }
             }
@@ -823,9 +1114,10 @@ fn axes(
             if let Some(p) = origin.or(latest) {
                 let x = resp.transform.value_from_position(p).x;
                 if x.is_finite() {
-                    let cursor = view.cursors.pick(time, x);
+                    let mapped = |t| geometry.x.display(t);
+                    let cursor = view.cursors.pick_mapped(time, x, mapped);
                     view.cursors.dragging = Some(cursor);
-                    view.cursors.place(time, x, cursor);
+                    view.cursors.place_mapped(time, x, cursor, mapped);
                     r.request_focus();
                 }
             }
@@ -835,7 +1127,7 @@ fn axes(
         {
             if let (Some(cursor), Some(p)) = (view.cursors.dragging, latest) {
                 let x = resp.transform.value_from_position(p).x;
-                view.cursors.place(time, x, cursor);
+                view.cursors.place_mapped(time, x, cursor, |t| geometry.x.display(t));
             }
         }
         if r.drag_stopped_by(egui::PointerButton::Primary)
@@ -866,6 +1158,7 @@ fn axes(
             &painter,
             frame,
             &resp.transform,
+            geometry,
             &view.cursors,
             time,
             channels,
@@ -1019,6 +1312,235 @@ pub fn show_scope_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn yellow_vertices(shape: &egui::Shape, out: &mut Vec<Pos2>) {
+        match shape {
+            egui::Shape::Path(path)
+                if path.stroke.color == egui::epaint::color::ColorMode::Solid(signal_color(0)) =>
+            {
+                out.extend(path.points.iter().copied());
+            }
+            egui::Shape::LineSegment { points, stroke } if stroke.color == signal_color(0) => {
+                out.extend(points);
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    yellow_vertices(shape, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn actual_extreme_axes_draw_finite_distinct_signal_vertices_and_raw_labels() {
+        let tiny = f64::from_bits(4);
+        let adjacent = 1e308_f64;
+        for (time, values) in [
+            ([0.0, 0.5, 1.0], [-f64::MAX, 0.0, f64::MAX]),
+            ([-f64::MAX, 0.0, f64::MAX], [0.0, 1.0, 2.0]),
+            ([-1e308, 0.0, 1e308], [-f64::MAX, 0.0, f64::MAX]),
+            ([adjacent, adjacent.next_up(), adjacent.next_up().next_up()],
+             [adjacent, adjacent.next_up(), adjacent.next_up().next_up()]),
+            ([0.0, tiny, 2.0 * tiny], [-tiny, 0.0, tiny]),
+        ] {
+            let raw = SimResults {
+                model: "extreme".into(),
+                time: time.to_vec(),
+                channels: vec![Channel {
+                    name: "Scope/1".into(),
+                    block_sid: 1,
+                    port: 1,
+                    element: None,
+                    values: values.to_vec(),
+                }],
+            };
+            let series = scope_series(&raw, BlockId(1));
+            let (time, channels) = cursor_channels(Some(&raw), BlockId(1));
+            let ctx = egui::Context::default();
+            let mut view = ScopeView::default();
+            let mut verts = Vec::new();
+            let mut frame = Rect::NOTHING;
+            for n in 0..3 {
+                let mut output = ctx.run_ui(frame_input(vec![]), |ui| {
+                    frame = axes(ui, BlockId(1), &series, &mut view, n == 0, 1, time, &channels);
+                });
+                verts.clear();
+                for shape in &output.shapes {
+                    yellow_vertices(&shape.shape, &mut verts);
+                }
+                output.textures_delta.clear();
+            }
+            assert_eq!(verts.len(), 3, "actual plotted waveform {time:?} {values:?}: {verts:?}");
+            assert!(frame.width().is_finite() && frame.height().is_finite());
+            assert!(verts.iter().all(|p| p.x.is_finite() && p.y.is_finite()), "{verts:?}");
+            assert!(verts.windows(2).all(|w| w[0].x + 1.0 < w[1].x && w[0].y > w[1].y + 1.0), "{verts:?}");
+            let g = view.geometry.unwrap().1;
+            for (map, axis_values) in [(g.x, time), (g.y, values.as_slice())] {
+                if !map.normalized {
+                    continue;
+                }
+                // Labels decode actual raw values, not dimensionless display coordinates.
+                for &raw_value in axis_values {
+                    let label = map.tick_label(map.display(raw_value));
+                    let parsed = label.parse::<f64>().unwrap();
+                    assert_eq!(parsed, raw_value, "{label}: expected {raw_value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normalized_bounds_grid_and_decimation_preserve_extreme_and_ordinary_data() {
+        for (lo, hi) in [
+            (-f64::MAX, f64::MAX),
+            (-1e308, 1e308),
+            (-1e200, 1.0),
+            (-1e200, f64::from_bits(1)),
+            (-1.0, 1e200),
+            (1e308, 1e308_f64.next_up()),
+            (f64::MAX, f64::MAX),
+            (0.0, f64::from_bits(8)),
+        ] {
+            let series = vec![ScopeSeries {
+                label: "m".into(),
+                points: vec![[lo, lo], [hi, hi]],
+            }];
+            let geometry = ScopeGeometry::from_series(&series).unwrap();
+            let [x0, x1, y0, y1] = geometry.bounds;
+            assert!([x0, x1, y0, y1].iter().all(|n| n.is_finite()));
+            assert!(x0 < x1 && y0 < y1);
+            let (a, b, c, d) = autoscale_bounds(&series).unwrap();
+            assert!([a, b, c, d].iter().all(|n| n.is_finite()));
+            assert!(a < b && c < d && a <= lo && hi <= b && c <= lo && hi <= d);
+            for (a, b, map) in [(x0, x1, geometry.x), (y0, y1, geometry.y)] {
+                let marks = axis_grid(egui_plot::GridInput {
+                    bounds: (a, b), base_step_size: 1.0,
+                }, 8.0, map);
+                assert!(!marks.is_empty() && marks.len() <= 1000, "{lo}..{hi}");
+                assert!(marks.windows(2).all(|w| w[0].value < w[1].value));
+                assert!(marks.iter().all(|m| m.value.is_finite() && (a..=b).contains(&m.value)
+                    && m.step_size.is_finite() && m.step_size > 0.0
+                    && map.tick_label(m.value).parse::<f64>().is_ok_and(f64::is_finite)));
+            }
+        }
+        let ordinary = vec![ScopeSeries {
+            label: "ordinary".into(),
+            points: vec![[0.0, 2.0], [10.0, 6.0]],
+        }];
+        let g = ScopeGeometry::from_series(&ordinary).unwrap();
+        assert!(!g.x.normalized && !g.y.normalized);
+        assert_eq!(autoscale_bounds(&ordinary), Some((0.0, 10.0, 1.8, 6.2)));
+        let points: Vec<_> = (0..=100)
+            .map(|i| {
+                let x = ((i as f64) / 100.0 * 2.0 - 1.0) * f64::MAX;
+                [x, if i == 42 { -1234.0 } else if i == 81 { 9876.0 } else { i as f64 % 5.0 }]
+            })
+            .collect();
+        let drawn = decimate_min_max(&points, 10);
+        assert!(drawn.len() <= 20 && drawn.len() >= 10);
+        assert!(drawn.contains(&points[42]) && drawn.contains(&points[81]));
+        assert!(drawn.windows(2).all(|w| w[0][0] <= w[1][0]));
+        assert!(drawn.iter().all(|p| points.contains(p)));
+
+        // A finite raw time may underflow after scaling an enormous span.
+        // Visibility must retain all such rows and their distinct extrema.
+        let collapsed = vec![
+            [-1e308, 0.0],
+            [0.0, 1.0],
+            [f64::from_bits(1), -500.0],
+            [f64::from_bits(2), 999.0],
+            [1e307, 0.0],
+        ];
+        let map = AxisMap::for_range(collapsed[0][0], collapsed[4][0]);
+        let center = map.display(0.0);
+        assert!(map.display(1.0) > center);
+        assert_eq!(map.display(collapsed[2][0]), center);
+        assert_eq!(map.display(collapsed[3][0]), center);
+        let same_pixel = [
+            [0.0, 999.0],
+            [f64::from_bits(1), 0.0],
+            [f64::from_bits(2), -500.0],
+        ];
+        assert_eq!(
+            decimate_mapped(&same_pixel, 1, map),
+            vec![same_pixel[0], same_pixel[2]],
+        );
+        let mut cache = DecimationCache::default();
+        let series = vec![ScopeSeries { label: "collapsed".into(), points: collapsed.clone() }];
+        let lines = cache.lines_in_space(1, &series, center.next_down(), center.next_up(), 1, Some(map));
+        assert!(lines[0].contains(&collapsed[2]) && lines[0].contains(&collapsed[3]));
+    }
+
+    #[test]
+    fn actual_extreme_time_cursor_uses_raw_samples_and_zoom_reset_stays_in_display_domain() {
+        let raw = SimResults {
+            model: "extreme".into(),
+            time: vec![-f64::MAX, 0.0, f64::MAX],
+            channels: vec![Channel {
+                name: "Scope/1".into(),
+                block_sid: 1,
+                port: 1,
+                element: None,
+                values: vec![-f64::MAX, 42.0, f64::MAX],
+            }],
+        };
+        let series = scope_series(&raw, BlockId(1));
+        let (time, channels) = cursor_channels(Some(&raw), BlockId(1));
+        let ctx = egui::Context::default();
+        let mut view = ScopeView::default();
+        view.cursors.update(1, time, channels.len());
+        view.cursors.enabled = true;
+        let draw = |view: &mut ScopeView, reset, events: Vec<egui::Event>| {
+            let mut frame = Rect::NOTHING;
+            let mut output = ctx.run_ui(frame_input(events), |ui| {
+                frame = axes(ui, BlockId(1), &series, view, reset, 1, time, &channels);
+            });
+            let mut verts = Vec::new();
+            for shape in &output.shapes {
+                yellow_vertices(&shape.shape, &mut verts);
+            }
+            output.textures_delta.clear();
+            (frame, verts)
+        };
+        draw(&mut view, true, vec![]);
+        let (frame, _) = draw(&mut view, false, vec![]);
+        let center = frame.center();
+        draw(&mut view, false, vec![egui::Event::PointerMoved(center), pointer(center, true)]);
+        draw(&mut view, false, vec![pointer(center, false)]);
+        let active = view.cursors.active;
+        assert_eq!(view.cursors.samples[active], 1);
+        assert_eq!(point(time, &channels[0].values, 1).unwrap().value, Some(42.0));
+        draw(&mut view, false, vec![egui::Event::Key {
+            key: egui::Key::ArrowRight, physical_key: None, pressed: true, repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]);
+        assert_eq!(view.cursors.samples[active], 2);
+        view.cursors.enabled = false;
+        view.mode = ScopeMode::ZoomIn;
+        let initial = view.geometry.unwrap().1.bounds;
+        let (frame, _) = draw(&mut view, false, vec![]);
+        let center = frame.center();
+        draw(&mut view, false, vec![egui::Event::PointerMoved(center), pointer(center, true)]);
+        draw(&mut view, false, vec![pointer(center, false)]);
+        let zoom = view.pending.expect("actual click zoom must queue display bounds");
+        assert!(zoom.iter().all(|n| n.is_finite()));
+        assert!((zoom[1] - zoom[0]) < (initial[1] - initial[0]));
+        draw(&mut view, false, vec![]);
+        view.mode = ScopeMode::Pan;
+        let (frame, _) = draw(&mut view, false, vec![]);
+        let from = frame.center();
+        let to = from + Vec2::new(30.0, 0.0);
+        draw(&mut view, false, vec![egui::Event::PointerMoved(from), pointer(from, true)]);
+        draw(&mut view, false, vec![egui::Event::PointerMoved(to)]);
+        draw(&mut view, false, vec![pointer(to, false)]);
+        draw(&mut view, true, vec![]);
+        let (_, verts) = draw(&mut view, false, vec![]);
+        assert_eq!(view.geometry.unwrap().1.bounds, initial);
+        assert_eq!(verts.len(), 3);
+        assert!(verts.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+        assert!(verts.windows(2).all(|w| w[0].x + 1.0 < w[1].x));
+    }
 
     #[test]
     fn measurement_data_cursors_button_accepts_clicks() {
