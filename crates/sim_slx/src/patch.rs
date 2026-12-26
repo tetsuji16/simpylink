@@ -3,8 +3,8 @@ use crate::map::PreservedData;
 use crate::opc::OpcPackage;
 use crate::xml::{parse_xml, write_xml, XmlElement, XmlNode};
 use sim_core::ids::{BlockId, LineId};
-use sim_core::model::{Block, Line, Model, System};
-use std::collections::BTreeMap;
+use sim_core::model::{Block, Branch, Line, Model, PortRef, System};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn set_p(block: &mut XmlElement, key: &str, value: &str) {
     // The reader collects P elements into a map, so the last occurrence
@@ -306,29 +306,23 @@ fn raw_anchors_stable(element: &XmlElement, anchors: &BTreeMap<String, bool>) ->
         if !matches!(p.attr("Name").as_deref(), Some("Src" | "Dst")) {
             return true;
         }
-        p.text()
-            .trim()
-            .split_once('#')
-            .is_some_and(|(sid, _)| anchors.get(sid) == Some(&true))
+        raw_endpoint_sid(&p.text()).is_some_and(|sid| anchors.get(sid) == Some(&true))
     }) && element
         .children_named("Branch")
         .all(|branch| raw_anchors_stable(branch, anchors))
 }
 
-fn patch_lines(
-    xml: &mut XmlElement,
-    before: &System,
-    after: &System,
-    sid_map: &BTreeMap<BlockId, String>,
+fn raw_endpoint_sid(text: &str) -> Option<&str> {
+    text.trim().split_once('#').map(|(sid, _)| sid)
+}
+
+/// Map each represented line to the original direct XML Line node. Ordinals
+/// include unrepresented lines; never guess identity from a source or name.
+fn original_lines_by_ordinal<'a>(
+    xml: &XmlElement,
+    before: &'a System,
     line_ordinals: &BTreeMap<LineId, usize>,
-) -> Result<(), crate::error::SlxError> {
-    if before.lines == after.lines {
-        return Ok(());
-    }
-    let new: BTreeMap<_, _> = after.lines.iter().map(|line| (line.id, line)).collect();
-    let old: BTreeMap<_, _> = before.lines.iter().map(|line| (line.id, line)).collect();
-    // The ordinal is local to this system and includes unrepresented XML lines.
-    // Never guess a match from a source port, name or model-vector index.
+) -> Result<BTreeMap<usize, &'a Line>, crate::error::SlxError> {
     let original: BTreeMap<_, _> = before
         .lines
         .iter()
@@ -346,10 +340,187 @@ fn patch_lines(
         .collect::<Result<_, _>>()?;
     let xml_line_count = xml.children_named("Line").count();
     if original.len() != before.lines.len()
-        || old.len() != before.lines.len()
-        || new.len() != after.lines.len()
         || original.keys().any(|ordinal| *ordinal >= xml_line_count)
     {
+        return Err(crate::error::SlxError::Unsupported(
+            "original XML line identity is inconsistent".into(),
+        ));
+    }
+    Ok(original)
+}
+
+fn refers_to_removed(p: &XmlElement, removed: &BTreeSet<String>) -> bool {
+    matches!(p.attr("Name").as_deref(), Some("Src" | "Dst"))
+        && raw_endpoint_sid(&p.text()).is_some_and(|sid| removed.contains(sid))
+}
+
+fn has_removed_raw_endpoint(element: &XmlElement, removed: &BTreeSet<String>) -> bool {
+    element
+        .children_named("P")
+        .any(|p| refers_to_removed(p, removed))
+        || element
+            .children_named("Branch")
+            .any(|b| has_removed_raw_endpoint(b, removed))
+}
+
+fn ambiguous_removed_endpoint() -> crate::error::SlxError {
+    crate::error::SlxError::Unsupported(
+        "cannot safely remove an ambiguous original XML connection to a deleted block".into(),
+    )
+}
+
+/// A represented Line/Branch with an unsupported destination imports with
+/// dst=None. Removing only that raw property retains the model's already
+/// dangling geometry and any valid child routes. Shadowed/ambiguous properties
+/// are refused rather than exposing another effective endpoint on reopening.
+fn clear_hidden_destinations(
+    element: &mut XmlElement,
+    dst: Option<PortRef>,
+    branches: &[Branch],
+    removed: &BTreeSet<String>,
+) -> Result<(), crate::error::SlxError> {
+    if !has_removed_raw_endpoint(element, removed) {
+        return Ok(());
+    }
+    if element
+        .children_named("P")
+        .any(|p| p.attr("Name").as_deref() == Some("Src") && refers_to_removed(p, removed))
+    {
+        return Err(ambiguous_removed_endpoint());
+    }
+    let affected_dst = element
+        .children_named("P")
+        .any(|p| p.attr("Name").as_deref() == Some("Dst") && refers_to_removed(p, removed));
+    if affected_dst {
+        if dst.is_some()
+            || element
+                .children_named("P")
+                .filter(|p| p.attr("Name").as_deref() == Some("Dst"))
+                .count()
+                != 1
+        {
+            return Err(ambiguous_removed_endpoint());
+        }
+        element.children.retain(|node| {
+            !matches!(node, XmlNode::Element(p) if p.name == "P" && p.attr("Name").as_deref() == Some("Dst"))
+        });
+    }
+    if element.children_named("Branch").count() != branches.len() {
+        return Err(ambiguous_removed_endpoint());
+    }
+    for (node, branch) in element
+        .children
+        .iter_mut()
+        .filter_map(|n| match n {
+            XmlNode::Element(e) if e.name == "Branch" => Some(e),
+            _ => None,
+        })
+        .zip(branches)
+    {
+        clear_hidden_destinations(node, branch.dst, &branch.branches, removed)?;
+    }
+    Ok(())
+}
+
+/// The core delete command cannot see an unsupported raw endpoint, so its
+/// represented line may be unchanged even when a block has been removed.
+/// Inspect only affected original lines, leaving independent XML untouched.
+fn patch_hidden_deleted_endpoints(
+    xml: &mut XmlElement,
+    before: &System,
+    after: &System,
+    sid_map: &BTreeMap<BlockId, String>,
+    line_ordinals: &BTreeMap<LineId, usize>,
+) -> Result<(), crate::error::SlxError> {
+    if before
+        .blocks
+        .iter()
+        .map(|b| b.sid)
+        .eq(after.blocks.iter().map(|b| b.sid))
+    {
+        return Ok(());
+    }
+    let new_blocks = block_map(after);
+    let mut removed = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut duplicate = BTreeSet::new();
+    for block in &before.blocks {
+        let sid = sid_map
+            .get(&block.sid)
+            .cloned()
+            .unwrap_or_else(|| block.sid.0.to_string());
+        if !seen.insert(sid.clone()) {
+            duplicate.insert(sid.clone());
+        }
+        if !new_blocks.contains_key(&block.sid.0) {
+            if !sid_map.contains_key(&block.sid) {
+                return Err(ambiguous_removed_endpoint());
+            }
+            removed.insert(sid);
+        }
+    }
+    if removed.is_empty() {
+        return Ok(());
+    }
+    // Duplicate original SID ownership is unsafe even before touching raw lines.
+    if !duplicate.is_disjoint(&removed) {
+        return Err(ambiguous_removed_endpoint());
+    }
+    let original = original_lines_by_ordinal(xml, before, line_ordinals)?;
+    let mut ordinal = 0;
+    let mut output = Vec::with_capacity(xml.children.len());
+    for node in std::mem::take(&mut xml.children) {
+        let XmlNode::Element(mut element) = node else {
+            output.push(node);
+            continue;
+        };
+        if element.name != "Line" {
+            output.push(XmlNode::Element(element));
+            continue;
+        }
+        let before_line = original.get(&ordinal);
+        ordinal += 1;
+        if !has_removed_raw_endpoint(&element, &removed) {
+            output.push(XmlNode::Element(element));
+        } else if let Some(line) = before_line {
+            clear_hidden_destinations(&mut element, line.dst, &line.branches, &removed)?;
+            output.push(XmlNode::Element(element));
+        } else {
+            // A simple wholly unrepresented wire has no model identity to
+            // retain. Drop it only when its unique endpoint was deleted.
+            // Branched/duplicate raw topology needs explicit user resolution.
+            let count = |key: &str| {
+                element
+                    .children_named("P")
+                    .filter(|p| p.attr("Name").as_deref() == Some(key))
+                    .count()
+            };
+            if element.children_named("Branch").next().is_some()
+                || count("Src") != 1
+                || count("Dst") != 1
+            {
+                return Err(ambiguous_removed_endpoint());
+            }
+        }
+    }
+    xml.children = output;
+    Ok(())
+}
+
+fn patch_lines(
+    xml: &mut XmlElement,
+    before: &System,
+    after: &System,
+    sid_map: &BTreeMap<BlockId, String>,
+    line_ordinals: &BTreeMap<LineId, usize>,
+) -> Result<(), crate::error::SlxError> {
+    if before.lines == after.lines {
+        return patch_hidden_deleted_endpoints(xml, before, after, sid_map, line_ordinals);
+    }
+    let new: BTreeMap<_, _> = after.lines.iter().map(|line| (line.id, line)).collect();
+    let old: BTreeMap<_, _> = before.lines.iter().map(|line| (line.id, line)).collect();
+    let original = original_lines_by_ordinal(xml, before, line_ordinals)?;
+    if old.len() != before.lines.len() || new.len() != after.lines.len() {
         return Err(crate::error::SlxError::Unsupported(
             "original XML line identity is inconsistent".into(),
         ));
