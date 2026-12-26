@@ -9,7 +9,8 @@ publish = false
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# Model times and geometry must round-trip the exact binary64 value.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 thiserror.workspace = true
 
 [dev-dependencies]

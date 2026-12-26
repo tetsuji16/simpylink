@@ -180,6 +180,8 @@ pub fn save_to_path(model: &Model, path: &Path) -> Result<(), ModelIoError>;  //
 pub fn load_from_path(path: &Path) -> Result<Model, ModelIoError>;
 ```
 
+JSON の時刻・ソルバー設定・座標等の有限 `f64` 数値は、保存して再読込した際に同じ binary64 値を保持する（#348）。`sim_core` は serde_json の `float_roundtrip` 機能を明示的に使用し、JSON の有限小数を正しく丸める。これにより停止時刻が隣接する Step の境界へ意図せず移動することを防ぐ。形式バージョンや既存の入力検証規則は変更しない。
+
 ### 3.1 JSON サンプル（Step → Gain → Scope、`tests/fixtures/models/step_gain_scope.json`）
 ```json
 {
