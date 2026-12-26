@@ -9,6 +9,7 @@ pub mod error;
 pub mod map;
 pub mod opc;
 mod patch;
+mod solver_config;
 pub mod xml;
 
 pub use error::SlxError;
