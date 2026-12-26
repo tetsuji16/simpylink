@@ -105,7 +105,6 @@ impl Cursors {
 /// Nearest recorded sample, including rows where the amplitude is missing.
 /// Ties select the earlier row. Time must already be finite and sorted.
 #[cfg(test)]
-#[cfg(test)]
 fn nearest_sample(time: &[f64], x: f64) -> Option<usize> {
     nearest_mapped_sample(time, x, |t| t)
 }
