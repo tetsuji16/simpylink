@@ -155,7 +155,7 @@ fn check_tags(model: &Model, out: &mut Vec<Diagnostic>) {
         }
     }
     let mut local = BTreeSet::new();
-    let mut global = BTreeSet::new();
+    let mut global = BTreeMap::new();
     let mut markers = BTreeSet::new();
     for (path, b) in &blocks {
         if b.block_type == "GotoTagVisibility" {
@@ -200,7 +200,16 @@ fn check_tags(model: &Model, out: &mut Vec<Diagnostic>) {
             .unwrap_or("local");
         let duplicate = match visibility {
             "local" => !local.insert((path.clone(), tag)),
-            "global" => !global.insert(tag),
+            "global" => match global.entry(tag) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(Some(path));
+                    false
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    entry.insert(None);
+                    true
+                }
+            },
             "scoped" => match scope_for(path, tag) {
                 Some(scope) => !scoped.insert((scope, tag)),
                 None => {
@@ -228,7 +237,11 @@ fn check_tags(model: &Model, out: &mut Vec<Diagnostic>) {
         }
         let tag = b.params.get("GotoTag").map(String::as_str).unwrap_or("A");
         let scoped_match = scope_for(path, tag).is_some_and(|scope| scoped.contains(&(scope, tag)));
-        if !local.contains(&(path.clone(), tag)) && !scoped_match && !global.contains(tag) {
+        let global_match = global
+            .get(tag)
+            .and_then(|source| *source)
+            .is_some_and(|source| model.same_atomic_scope(source, path));
+        if !local.contains(&(path.clone(), tag)) && !scoped_match && !global_match {
             out.push(Diagnostic::error(
                 E_UNMATCHED_FROM,
                 format!("no visible goto for tag '{tag}'"),
