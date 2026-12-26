@@ -1710,6 +1710,10 @@ pub fn read_slx(path: &Path) -> Result<SlxImport, SlxError> {
     let pkg = read_package(&bytes)?;
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     import_callback_scripts(&pkg, dir, &mut imp);
+    // The edit baseline is the fully imported model, not the intermediate
+    // byte-only model. A callback-resolved FixedStep is not a user edit; retain
+    // its authored expression in the preserved package until the value changes.
+    imp.preserved.baseline = imp.model.clone();
     Ok(imp)
 }
 
