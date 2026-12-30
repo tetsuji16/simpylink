@@ -342,7 +342,10 @@ fn changes(old: &SimConfig, new: &SimConfig) -> Vec<(&'static str, String)> {
     if old.solver != new.solver {
         out.push(("SolverName", new.solver.simulink_name().to_string()));
     }
-    if new.solver.is_fixed_step() && (old.solver != new.solver || old.fixed_step != new.fixed_step)
+    // Switching between fixed-step methods does not by itself edit FixedStep.
+    // Only entering a fixed-step method or changing the effective step rewrites it.
+    if new.solver.is_fixed_step()
+        && (!old.solver.is_fixed_step() || old.fixed_step != new.fixed_step)
     {
         out.push(("FixedStep", optional(new.fixed_step)));
     }
